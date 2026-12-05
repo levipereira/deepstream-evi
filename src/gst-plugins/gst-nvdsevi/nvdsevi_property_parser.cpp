@@ -1,0 +1,479 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+/**
+ * @file nvdsevi_property_parser.cpp
+ * @brief Parser of the Adaptive EVI configuration file.
+ *
+ * The file is a key file with a [property] group of element-wide settings
+ * and optional [source-N] groups that override them for the source with mux
+ * pad index N and list the areas of its picture to ignore.
+ */
+
+#include <cstring>
+#include <string>
+
+#include "nvdsevi_property_parser.h"
+
+GST_DEBUG_CATEGORY_EXTERN (gst_nvdsevigate_debug);
+#define GST_CAT_DEFAULT gst_nvdsevigate_debug
+
+#define CONFIG_GROUP_PROPERTY "property"
+#define CONFIG_GROUP_SOURCE "source-"
+#define CONFIG_KEY_CONFIG_WIDTH "config-width"
+#define CONFIG_KEY_CONFIG_HEIGHT "config-height"
+#define CONFIG_KEY_ENABLE "enable"
+#define CONFIG_KEY_EXCLUSION_AS_EXIT "exclusion-as-exit"
+#define CONFIG_KEY_EXCLUDE "exclude-"
+
+/* Set on the element while a file is parsed with the pipeline running. */
+#define RUNTIME_KEY "nvdsevi-parse-runtime"
+
+/* A broken file stops the element at start, and is refused with a warning
+ * when reloaded at run time. */
+#define PARSE_ERROR(element, ...) \
+  G_STMT_START { \
+    gchar *_msg = g_strdup_printf (__VA_ARGS__); \
+    if (g_object_get_data (G_OBJECT (element), RUNTIME_KEY)) \
+      GST_ELEMENT_WARNING (element, LIBRARY, SETTINGS, \
+          ("Configuration file not reloaded; keeping the previous settings"), \
+          ("%s", _msg)); \
+    else \
+      GST_ELEMENT_ERROR (element, LIBRARY, SETTINGS, \
+          ("Failed to parse the configuration file"), ("%s", _msg)); \
+    g_free (_msg); \
+  } G_STMT_END
+
+struct SourceKey
+{
+  const gchar *name;
+  guint bit;
+  gboolean is_double;
+};
+
+static const SourceKey source_keys[] = {
+  { "threshold", NVDSEVI_SET_THRESHOLD, FALSE },
+  { "noise-factor", NVDSEVI_SET_NOISE_FACTOR, FALSE },
+  { "min-cells", NVDSEVI_SET_MIN_CELLS, FALSE },
+  { "global-change-ratio", NVDSEVI_SET_GLOBAL_CHANGE_RATIO, TRUE },
+  { "warmup-ms", NVDSEVI_SET_WARMUP_MS, FALSE },
+  { "hold-ms", NVDSEVI_SET_HOLD_MS, FALSE },
+  { "heartbeat-ms", NVDSEVI_SET_HEARTBEAT_MS, FALSE },
+  { "background-tau-ms", NVDSEVI_SET_BACKGROUND_TAU_MS, FALSE },
+  { "object-hold-ms", NVDSEVI_SET_OBJECT_HOLD_MS, FALSE },
+  { "feedback-timeout-ms", NVDSEVI_SET_FEEDBACK_TIMEOUT_MS, FALSE }
+};
+
+/* Validates a [source-N] value against the range of the element property
+ * of the same name and stores it. */
+static gboolean
+parse_source_value (GstElement * element, GKeyFile * key_file,
+    const gchar * group, const SourceKey & key, GstNvDsEviSourceConfig * src)
+{
+  GError *error = NULL;
+  GParamSpec *pspec =
+      g_object_class_find_property (G_OBJECT_GET_CLASS (element), key.name);
+  gdouble value;
+
+  if (key.is_double) {
+    value = g_key_file_get_double (key_file, group, key.name, &error);
+  } else {
+    gint64 v = g_key_file_get_int64 (key_file, group, key.name, &error);
+    if (!error && (v < 0 || v > G_MAXUINT)) {
+      PARSE_ERROR (element, "[%s] %s is out of range", group, key.name);
+      return FALSE;
+    }
+    value = (gdouble) v;
+  }
+  if (error) {
+    PARSE_ERROR (element, "[%s] %s: %s", group, key.name, error->message);
+    g_error_free (error);
+    return FALSE;
+  }
+
+  if (key.is_double) {
+    GParamSpecDouble *p = G_PARAM_SPEC_DOUBLE (pspec);
+    if (value < p->minimum || value > p->maximum) {
+      PARSE_ERROR (element, "[%s] %s is out of range", group, key.name);
+      return FALSE;
+    }
+  } else {
+    GParamSpecUInt *p = G_PARAM_SPEC_UINT (pspec);
+    if (value < p->minimum || value > p->maximum) {
+      PARSE_ERROR (element, "[%s] %s is out of range", group, key.name);
+      return FALSE;
+    }
+  }
+
+  switch (key.bit) {
+    case NVDSEVI_SET_THRESHOLD:
+      src->threshold = (guint) value;
+      break;
+    case NVDSEVI_SET_NOISE_FACTOR:
+      src->noise_factor = (guint) value;
+      break;
+    case NVDSEVI_SET_MIN_CELLS:
+      src->state.min_cells = (guint) value;
+      break;
+    case NVDSEVI_SET_GLOBAL_CHANGE_RATIO:
+      src->state.global_change_ratio = value;
+      break;
+    case NVDSEVI_SET_WARMUP_MS:
+      src->state.warmup_ms = (guint64) value;
+      break;
+    case NVDSEVI_SET_HOLD_MS:
+      src->state.hold_ms = (guint64) value;
+      break;
+    case NVDSEVI_SET_HEARTBEAT_MS:
+      src->state.heartbeat_ms = (guint64) value;
+      break;
+    case NVDSEVI_SET_BACKGROUND_TAU_MS:
+      src->state.background_tau_ms = (guint64) value;
+      break;
+    case NVDSEVI_SET_OBJECT_HOLD_MS:
+      src->state.object_hold_ms = (guint64) value;
+      break;
+    case NVDSEVI_SET_FEEDBACK_TIMEOUT_MS:
+      src->state.feedback_timeout_ms = (guint64) value;
+      break;
+    default:
+      break;
+  }
+  src->set |= key.bit;
+  return TRUE;
+}
+
+static gboolean
+parse_polygon (GstElement * element, GKeyFile * key_file, const gchar * group,
+    const gchar * key, std::vector<GstNvDsEviPolygon> * polygons)
+{
+  GError *error = NULL;
+  gsize length = 0;
+  gdouble *list =
+      g_key_file_get_double_list (key_file, group, key, &length, &error);
+  GstNvDsEviPolygon polygon;
+
+  if (error) {
+    PARSE_ERROR (element, "[%s] %s: %s", group, key, error->message);
+    g_error_free (error);
+    return FALSE;
+  }
+  if (length < 6 || (length & 1)) {
+    PARSE_ERROR (element, "[%s] %s needs at least 3 points as x;y pairs",
+        group, key);
+    g_free (list);
+    return FALSE;
+  }
+  for (gsize i = 0; i < length; i += 2) {
+    if (list[i] < 0 || list[i + 1] < 0) {
+      PARSE_ERROR (element, "[%s] %s has a negative coordinate", group, key);
+      g_free (list);
+      return FALSE;
+    }
+    polygon.push_back (std::make_pair (list[i], list[i + 1]));
+  }
+  g_free (list);
+  polygons->push_back (polygon);
+  return TRUE;
+}
+
+typedef std::vector<std::pair<std::string, GValue>> PendingProperties;
+
+/* Validates the [property] group. The values are returned in @a pending and
+ * applied by the caller once the whole file is known to be valid. */
+static gboolean
+parse_property_group (GstElement * element, GKeyFile * key_file,
+    GstNvDsEviConfig * config, PendingProperties & pending)
+{
+  gboolean ret = FALSE;
+  GError *error = NULL;
+  gchar **keys =
+      g_key_file_get_keys (key_file, CONFIG_GROUP_PROPERTY, NULL, &error);
+
+  if (error) {
+    PARSE_ERROR (element, "%s", error->message);
+    g_error_free (error);
+    return FALSE;
+  }
+
+  for (gchar ** key = keys; *key; key++) {
+    if (!g_strcmp0 (*key, CONFIG_KEY_CONFIG_WIDTH) ||
+        !g_strcmp0 (*key, CONFIG_KEY_CONFIG_HEIGHT)) {
+      gint v = g_key_file_get_integer (key_file, CONFIG_GROUP_PROPERTY, *key,
+          &error);
+      if (error || v <= 0) {
+        PARSE_ERROR (element, "[property] %s must be a positive integer",
+            *key);
+        g_clear_error (&error);
+        goto done;
+      }
+      if (!g_strcmp0 (*key, CONFIG_KEY_CONFIG_WIDTH))
+        config->config_width = (guint) v;
+      else
+        config->config_height = (guint) v;
+      continue;
+    }
+
+    GParamSpec *pspec =
+        g_object_class_find_property (G_OBJECT_GET_CLASS (element), *key);
+    if (!pspec || !(pspec->flags & G_PARAM_WRITABLE) ||
+        !g_strcmp0 (*key, "config-file") || !g_strcmp0 (*key, "name") ||
+        !g_strcmp0 (*key, "parent")) {
+      PARSE_ERROR (element, "Unknown key '%s' in group [property]", *key);
+      goto done;
+    }
+
+    gchar *str = g_key_file_get_value (key_file, CONFIG_GROUP_PROPERTY, *key,
+        NULL);
+    GValue value = G_VALUE_INIT;
+    g_value_init (&value, G_PARAM_SPEC_VALUE_TYPE (pspec));
+    gboolean ok = gst_value_deserialize (&value, g_strstrip (str)) &&
+        !g_param_value_validate (pspec, &value);
+    g_free (str);
+    if (!ok) {
+      PARSE_ERROR (element, "[property] %s has an invalid value", *key);
+      g_value_unset (&value);
+      goto done;
+    }
+    if (g_object_get_data (G_OBJECT (element), RUNTIME_KEY) &&
+        !(pspec->flags & GST_PARAM_MUTABLE_PLAYING)) {
+      /* Cannot change while playing: keep the running value. */
+      GValue current = G_VALUE_INIT;
+      g_value_init (&current, G_PARAM_SPEC_VALUE_TYPE (pspec));
+      g_object_get_property (G_OBJECT (element), *key, &current);
+      if (gst_value_compare (&current, &value) != GST_VALUE_EQUAL)
+        GST_WARNING_OBJECT (element, "[property] %s cannot change while "
+            "playing; the new value is ignored", *key);
+      g_value_unset (&current);
+      g_value_unset (&value);
+      continue;
+    }
+    pending.push_back (std::make_pair (std::string (*key), value));
+  }
+
+  if ((config->config_width == 0) != (config->config_height == 0)) {
+    PARSE_ERROR (element,
+        "[property] config-width and config-height must be set together");
+    goto done;
+  }
+  ret = TRUE;
+
+done:
+  g_strfreev (keys);
+  return ret;
+}
+
+static gboolean
+parse_source_group (GstElement * element, GKeyFile * key_file,
+    const gchar * group, GstNvDsEviConfig * config)
+{
+  gboolean ret = FALSE;
+  GError *error = NULL;
+  gchar *end = NULL;
+  const gchar *id_str = group + strlen (CONFIG_GROUP_SOURCE);
+  guint64 id = g_ascii_strtoull (id_str, &end, 10);
+  gchar **keys;
+
+  if (!*id_str || *end || id > G_MAXUINT) {
+    PARSE_ERROR (element, "Invalid group [%s]: expected [source-<index>]",
+        group);
+    return FALSE;
+  }
+
+  GstNvDsEviSourceConfig src;
+  keys = g_key_file_get_keys (key_file, group, NULL, &error);
+  if (error) {
+    PARSE_ERROR (element, "%s", error->message);
+    g_error_free (error);
+    return FALSE;
+  }
+
+  for (gchar ** key = keys; *key; key++) {
+    gboolean known = FALSE;
+
+    if (!g_strcmp0 (*key, CONFIG_KEY_ENABLE) ||
+        !g_strcmp0 (*key, CONFIG_KEY_EXCLUSION_AS_EXIT)) {
+      gboolean value = g_key_file_get_boolean (key_file, group, *key, &error);
+      if (error) {
+        /* Accept 0 and 1 as in the DeepStream configuration files. */
+        g_clear_error (&error);
+        gint v = g_key_file_get_integer (key_file, group, *key, &error);
+        if (error || (v != 0 && v != 1)) {
+          PARSE_ERROR (element, "[%s] %s must be 0 or 1", group, *key);
+          g_clear_error (&error);
+          goto done;
+        }
+        value = v;
+      }
+      if (!g_strcmp0 (*key, CONFIG_KEY_ENABLE)) {
+        src.enable = value;
+      } else {
+        src.exclusion_as_exit = value;
+        src.set |= NVDSEVI_SET_EXCLUSION_AS_EXIT;
+      }
+      continue;
+    }
+    if (g_str_has_prefix (*key, CONFIG_KEY_EXCLUDE)) {
+      if (!parse_polygon (element, key_file, group, *key, &src.excludes))
+        goto done;
+      continue;
+    }
+    for (const SourceKey & k : source_keys) {
+      if (!g_strcmp0 (*key, k.name)) {
+        if (!parse_source_value (element, key_file, group, k, &src))
+          goto done;
+        known = TRUE;
+        break;
+      }
+    }
+    if (!known) {
+      PARSE_ERROR (element, "Unknown key '%s' in group [%s]", *key, group);
+      goto done;
+    }
+  }
+
+  config->sources[(guint) id] = src;
+  ret = TRUE;
+
+done:
+  g_strfreev (keys);
+  return ret;
+}
+
+gboolean
+nvdsevi_parse_config_file (GstElement * element, const gchar * cfg_file_path,
+    GstNvDsEviConfig * config, gboolean runtime)
+{
+  gboolean ret = FALSE;
+  GError *error = NULL;
+  GKeyFile *key_file = g_key_file_new ();
+  gchar **groups = NULL;
+  GstNvDsEviConfig parsed;
+  PendingProperties pending;
+
+  g_object_set_data (G_OBJECT (element), RUNTIME_KEY,
+      GINT_TO_POINTER (runtime ? 1 : 0));
+
+  g_key_file_set_list_separator (key_file, ';');
+  if (!g_key_file_load_from_file (key_file, cfg_file_path, G_KEY_FILE_NONE,
+          &error)) {
+    PARSE_ERROR (element, "%s: %s", cfg_file_path, error->message);
+    g_error_free (error);
+    goto done;
+  }
+  if (!g_key_file_has_group (key_file, CONFIG_GROUP_PROPERTY)) {
+    PARSE_ERROR (element, "%s: group [property] not found", cfg_file_path);
+    goto done;
+  }
+  if (!parse_property_group (element, key_file, &parsed, pending))
+    goto done;
+
+  groups = g_key_file_get_groups (key_file, NULL);
+  for (gchar ** group = groups; *group; group++) {
+    if (!g_strcmp0 (*group, CONFIG_GROUP_PROPERTY))
+      continue;
+    if (!g_str_has_prefix (*group, CONFIG_GROUP_SOURCE)) {
+      PARSE_ERROR (element, "Unknown group [%s]", *group);
+      goto done;
+    }
+    if (!parse_source_group (element, key_file, *group, &parsed))
+      goto done;
+  }
+  /* The whole file is valid: apply it. */
+  for (auto & p : pending)
+    g_object_set_property (G_OBJECT (element), p.first.c_str (), &p.second);
+  *config = parsed;
+  ret = TRUE;
+
+done:
+  for (auto & p : pending)
+    g_value_unset (&p.second);
+  g_object_set_data (G_OBJECT (element), RUNTIME_KEY, NULL);
+  g_strfreev (groups);
+  g_key_file_free (key_file);
+  return ret;
+}
+
+/* Even-odd point in polygon test, with the polygon scaled by sx, sy. */
+static gboolean
+point_in_polygon (const GstNvDsEviPolygon & poly, gdouble sx, gdouble sy,
+    gdouble px, gdouble py)
+{
+  gboolean in = FALSE;
+
+  for (gsize i = 0, j = poly.size () - 1; i < poly.size (); j = i++) {
+    const gdouble xi = poly[i].first * sx, yi = poly[i].second * sy;
+    const gdouble xj = poly[j].first * sx, yj = poly[j].second * sy;
+    if (((yi > py) != (yj > py)) &&
+        (px < (xj - xi) * (py - yi) / (yj - yi) + xi))
+      in = !in;
+  }
+  return in;
+}
+
+/* TRUE if the cell [x0, x1) x [y0, y1) touches the polygon: one of its
+ * corners or its centre is inside the polygon, or a vertex of the polygon is
+ * inside the cell. */
+static gboolean
+cell_touches_polygon (const GstNvDsEviPolygon & poly, gdouble sx, gdouble sy,
+    gdouble x0, gdouble y0, gdouble x1, gdouble y1)
+{
+  const gdouble e = 0.01;
+
+  if (point_in_polygon (poly, sx, sy, (x0 + x1) / 2, (y0 + y1) / 2) ||
+      point_in_polygon (poly, sx, sy, x0 + e, y0 + e) ||
+      point_in_polygon (poly, sx, sy, x1 - e, y0 + e) ||
+      point_in_polygon (poly, sx, sy, x0 + e, y1 - e) ||
+      point_in_polygon (poly, sx, sy, x1 - e, y1 - e))
+    return TRUE;
+  for (const auto & p : poly) {
+    const gdouble x = p.first * sx, y = p.second * sy;
+    if (x >= x0 && x < x1 && y >= y0 && y < y1)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+guint
+nvdsevi_rasterize_excludes (const std::vector<GstNvDsEviPolygon> & excludes,
+    guint config_width, guint config_height, guint frame_width,
+    guint frame_height, guint cell, guint grid_w, guint grid_h, guint8 * zone)
+{
+  const gdouble sx = config_width ? (gdouble) frame_width / config_width : 1.0;
+  const gdouble sy =
+      config_height ? (gdouble) frame_height / config_height : 1.0;
+  guint enabled = 0;
+
+  for (guint cy = 0; cy < grid_h; cy++) {
+    for (guint cx = 0; cx < grid_w; cx++) {
+      const gdouble x0 = (gdouble) cx * cell, y0 = (gdouble) cy * cell;
+      guint8 analysed = 1;
+
+      /* An excluded area must be ignored entirely, so it removes every cell
+       * it touches. */
+      for (const GstNvDsEviPolygon & poly : excludes) {
+        if (cell_touches_polygon (poly, sx, sy, x0, y0, x0 + cell,
+                y0 + cell)) {
+          analysed = 0;
+          break;
+        }
+      }
+      zone[cy * grid_w + cx] = analysed;
+      enabled += analysed;
+    }
+  }
+  return enabled;
+}

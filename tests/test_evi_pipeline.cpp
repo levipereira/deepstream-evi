@@ -1,0 +1,442 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+/**
+ * @file test_evi_pipeline.cpp
+ * @brief Pipeline test of nvdsevigate: every frame must carry an NvDsEviMeta,
+ *        before and after nvstreamdemux, a static source must go idle and a
+ *        moving source must stay active, and no buffer may be lost.
+ *
+ * Run inside a DeepStream container with GST_PLUGIN_PATH pointing at the
+ * built plugin.
+ */
+
+#include <gst/gst.h>
+
+#include <cstdio>
+#include <initializer_list>
+
+#include "gstnvdsmeta.h"
+#include "nvds_evi_meta.h"
+
+#define NUM_FRAMES 600
+
+struct Counters
+{
+  guint frames[2] = { 0, 0 };
+  guint missing = 0;
+  guint infer[2] = { 0, 0 };
+  guint skip[2] = { 0, 0 };
+  guint bad = 0;
+};
+
+static int g_fail = 0;
+#define CHECK(c) do { if (!(c)) { std::printf ("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+
+static GstPadProbeReturn
+probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  Counters *c = (Counters *) user_data;
+  NvDsBatchMeta *batch_meta =
+      gst_buffer_get_nvds_batch_meta (GST_PAD_PROBE_INFO_BUFFER (info));
+
+  if (!batch_meta) {
+    c->missing++;
+    return GST_PAD_PROBE_OK;
+  }
+  for (NvDsMetaList * l = batch_meta->frame_meta_list; l; l = l->next) {
+    NvDsFrameMeta *frame_meta = (NvDsFrameMeta *) l->data;
+    NvDsEviMeta *meta = nvds_evi_get_frame_meta (frame_meta);
+    guint s = frame_meta->pad_index < 2 ? frame_meta->pad_index : 0;
+
+    c->frames[s]++;
+    if (!meta) {
+      c->missing++;
+      continue;
+    }
+    if (meta->version != NVDS_EVI_META_VERSION ||
+        (meta->total_cells == 0 && meta->reason != NVDS_EVI_REASON_DISABLED) ||
+        (!meta->infer && meta->reason != NVDS_EVI_REASON_NO_CHANGE) ||
+        (meta->infer && meta->reason == NVDS_EVI_REASON_NO_CHANGE) ||
+        (meta->reason == NVDS_EVI_REASON_MOTION && meta->change_width <= 0))
+      c->bad++;
+    if (meta->infer)
+      c->infer[s]++;
+    else
+      c->skip[s]++;
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+static void
+add_probe (GstElement * pipeline, const char *element, Counters * c)
+{
+  GstElement *e = gst_bin_get_by_name (GST_BIN (pipeline), element);
+  GstPad *pad = gst_element_get_static_pad (e, "sink");
+
+  gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, probe, c, NULL);
+  gst_object_unref (pad);
+  gst_object_unref (e);
+}
+
+int
+main (int argc, char **argv)
+{
+  gst_init (&argc, &argv);
+
+  /* Source 0: flat static picture. Source 1: moving ball. */
+  const char *desc =
+      "nvstreammux name=m batch-size=2 width=1280 height=720 "
+      "batched-push-timeout=40000 ! nvdsevigate name=gate ! "
+      "fakesink name=batched_sink sync=0 async=0 "
+      "videotestsrc pattern=smpte100 num-buffers=600 ! "
+      "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+      "video/x-raw(memory:NVMM),format=NV12 ! m.sink_0 "
+      "videotestsrc pattern=ball num-buffers=600 ! "
+      "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+      "video/x-raw(memory:NVMM),format=NV12 ! m.sink_1 ";
+  const char *desc_demux =
+      "nvstreammux name=m batch-size=2 width=1280 height=720 "
+      "batched-push-timeout=40000 ! nvdsevigate name=gate ! "
+      "nvstreamdemux name=d "
+      "d.src_0 ! fakesink name=sink0 sync=0 async=0 "
+      "d.src_1 ! fakesink name=sink1 sync=0 async=0 "
+      "videotestsrc pattern=smpte100 num-buffers=600 ! "
+      "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+      "video/x-raw(memory:NVMM),format=NV12 ! m.sink_0 "
+      "videotestsrc pattern=ball num-buffers=600 ! "
+      "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+      "video/x-raw(memory:NVMM),format=NV12 ! m.sink_1 ";
+
+  for (int pass = 0; pass < 2; pass++) {
+    GError *error = NULL;
+    GstElement *pipeline = gst_parse_launch (pass ? desc_demux : desc, &error);
+    Counters c;
+
+    if (!pipeline || error) {
+      std::printf ("FAIL: %s\n", error ? error->message : "no pipeline");
+      return 1;
+    }
+    if (pass) {
+      add_probe (pipeline, "sink0", &c);
+      add_probe (pipeline, "sink1", &c);
+    } else {
+      add_probe (pipeline, "batched_sink", &c);
+    }
+
+    gst_element_set_state (pipeline, GST_STATE_PLAYING);
+    GstBus *bus = gst_element_get_bus (pipeline);
+    GstMessage *msg = gst_bus_timed_pop_filtered (bus, 120 * GST_SECOND,
+        (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    CHECK (msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS);
+    if (msg)
+      gst_message_unref (msg);
+
+    GstElement *gate = gst_bin_get_by_name (GST_BIN (pipeline), "gate");
+    GstStructure *stats = NULL;
+    guint64 frames = 0, failsafe = 1;
+    g_object_get (gate, "stats", &stats, NULL);
+    gst_structure_get_uint64 (stats, "frames", &frames);
+    gst_structure_get_uint64 (stats, "frames-failsafe", &failsafe);
+    gst_structure_free (stats);
+    gst_object_unref (gate);
+
+    gst_element_set_state (pipeline, GST_STATE_NULL);
+    gst_object_unref (bus);
+    gst_object_unref (pipeline);
+
+    std::printf ("%s: source 0 frames=%u infer=%u skip=%u | "
+        "source 1 frames=%u infer=%u skip=%u | missing=%u bad=%u\n",
+        pass ? "after nvstreamdemux" : "batched", c.frames[0], c.infer[0],
+        c.skip[0], c.frames[1], c.infer[1], c.skip[1], c.missing, c.bad);
+
+    /* No frame lost, every frame carries valid metadata. */
+    CHECK (c.frames[0] == NUM_FRAMES && c.frames[1] == NUM_FRAMES);
+    CHECK (frames == 2 * NUM_FRAMES && failsafe == 0);
+    CHECK (c.missing == 0 && c.bad == 0);
+    /* 20 s static: 2 s warm-up + 2 s hold + 1 heartbeat inferred. */
+    CHECK (c.skip[0] > NUM_FRAMES / 2 && c.infer[0] > 100);
+    /* The moving source is never skipped. */
+    CHECK (c.skip[1] == 0 && c.infer[1] == NUM_FRAMES);
+  }
+
+  /* Configuration file: per-source overrides and excluded areas. */
+  {
+    GError *error = NULL;
+    gchar *d = g_strdup_printf ("nvstreammux name=m batch-size=2 width=1280 "
+        "height=720 batched-push-timeout=40000 ! nvdsevigate name=gate "
+        "hold-ms=9000 config-file=configs/config_test_sources.txt ! "
+        "fakesink name=batched_sink sync=0 async=0 "
+        "videotestsrc pattern=smpte100 num-buffers=600 ! "
+        "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+        "video/x-raw(memory:NVMM),format=NV12 ! m.sink_0 "
+        "videotestsrc pattern=ball num-buffers=600 ! "
+        "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+        "video/x-raw(memory:NVMM),format=NV12 ! m.sink_1 ");
+    GstElement *pipeline = gst_parse_launch (d, &error);
+    Counters c;
+
+    g_free (d);
+    add_probe (pipeline, "batched_sink", &c);
+    gst_element_set_state (pipeline, GST_STATE_PLAYING);
+    GstBus *bus = gst_element_get_bus (pipeline);
+    GstMessage *msg = gst_bus_timed_pop_filtered (bus, 120 * GST_SECOND,
+        (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    CHECK (msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS);
+    if (msg)
+      gst_message_unref (msg);
+
+    GstElement *gate = gst_bin_get_by_name (GST_BIN (pipeline), "gate");
+    GstStructure *stats = NULL;
+    guint hold = 0, heartbeat = 1;
+    guint64 disabled = 0;
+    g_object_get (gate, "stats", &stats, "hold-ms", &hold, "heartbeat-ms",
+        &heartbeat, NULL);
+    gst_structure_get_uint64 (stats, "frames-disabled", &disabled);
+    gst_structure_free (stats);
+    gst_object_unref (gate);
+    gst_element_set_state (pipeline, GST_STATE_NULL);
+    gst_object_unref (bus);
+    gst_object_unref (pipeline);
+
+    std::printf ("config file: source 0 frames=%u infer=%u skip=%u | "
+        "source 1 frames=%u infer=%u skip=%u | missing=%u bad=%u\n",
+        c.frames[0], c.infer[0], c.skip[0], c.frames[1], c.infer[1],
+        c.skip[1], c.missing, c.bad);
+
+    /* [property] overrides the value set on the element. */
+    CHECK (hold == 500 && heartbeat == 0);
+    /* Source 0 has the gate disabled: static, yet every frame is inferred. */
+    CHECK (c.infer[0] == NUM_FRAMES && c.skip[0] == 0);
+    CHECK (disabled == NUM_FRAMES);
+    /* Source 1 moves, but almost never in the corner left to analyse. */
+    CHECK (c.frames[1] == NUM_FRAMES && c.skip[1] > NUM_FRAMES / 2);
+    CHECK (c.missing == 0 && c.bad == 0);
+  }
+
+  /* Excluded areas: everything right of x=136 is ignored, so only the
+   * first 8 of 80 cell columns are analysed. */
+  {
+    static guint total_cells = 0, skipped = 0, frames = 0;
+    GstElement *pipeline = gst_parse_launch (
+        "nvstreammux name=m batch-size=1 width=1280 height=720 ! "
+        "nvdsevigate config-file=configs/config_test_exclude.txt ! "
+        "fakesink name=batched_sink sync=0 async=0 "
+        "videotestsrc pattern=ball num-buffers=600 ! "
+        "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+        "video/x-raw(memory:NVMM),format=NV12 ! m.sink_0 ", NULL);
+    GstElement *sink = gst_bin_get_by_name (GST_BIN (pipeline), "batched_sink");
+    GstPad *pad = gst_element_get_static_pad (sink, "sink");
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER,
+        [] (GstPad *, GstPadProbeInfo * info, gpointer) -> GstPadProbeReturn {
+          NvDsBatchMeta *batch_meta = gst_buffer_get_nvds_batch_meta (
+              GST_PAD_PROBE_INFO_BUFFER (info));
+          for (NvDsMetaList * l = batch_meta->frame_meta_list; l; l = l->next) {
+            NvDsEviMeta *meta =
+                nvds_evi_get_frame_meta ((NvDsFrameMeta *) l->data);
+            frames++;
+            if (meta) {
+              total_cells = meta->total_cells;
+              if (!meta->infer)
+                skipped++;
+            }
+          }
+          return GST_PAD_PROBE_OK;
+        }, NULL, NULL);
+    gst_object_unref (pad);
+    gst_object_unref (sink);
+
+    gst_element_set_state (pipeline, GST_STATE_PLAYING);
+    GstBus *bus = gst_element_get_bus (pipeline);
+    GstMessage *msg = gst_bus_timed_pop_filtered (bus, 120 * GST_SECOND,
+        (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    CHECK (msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS);
+    if (msg)
+      gst_message_unref (msg);
+    gst_element_set_state (pipeline, GST_STATE_NULL);
+    gst_object_unref (bus);
+    gst_object_unref (pipeline);
+
+    std::printf ("excluded area: %u cells analysed, %u of %u frames skipped\n",
+        total_cells, skipped, frames);
+    CHECK (frames == 600);
+    CHECK (total_cells == 8 * 45);
+    /* The ball spends most of its time in the excluded area. */
+    CHECK (skipped > 300);
+  }
+
+  /* Reloading the configuration file while playing. */
+  {
+    struct Reload
+    {
+      GstElement *gate;
+      guint buffers = 0;
+      guint skip[3] = { 0, 0, 0 };
+      guint frames[3] = { 0, 0, 0 };
+    } reload;
+    GstElement *pipeline = gst_parse_launch (
+        "nvstreammux name=m batch-size=1 width=1280 height=720 ! "
+        "nvdsevigate name=gate config-file=configs/config_test_reload_a.txt ! "
+        "fakesink name=batched_sink sync=0 async=0 "
+        "videotestsrc pattern=ball num-buffers=900 ! "
+        "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+        "video/x-raw(memory:NVMM),format=NV12 ! m.sink_0 ", NULL);
+
+    reload.gate = gst_bin_get_by_name (GST_BIN (pipeline), "gate");
+    GstPad *pad = gst_element_get_static_pad (reload.gate, "sink");
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER,
+        [] (GstPad *, GstPadProbeInfo *, gpointer data) -> GstPadProbeReturn {
+          Reload *r = (Reload *) data;
+          /* All but a corner excluded (property), an invalid file (property,
+           * then signal), then no file (event). */
+          if (r->buffers == 300)
+            g_object_set (r->gate, "config-file",
+                "configs/config_test_reload_b.txt", NULL);
+          else if (r->buffers == 600)
+            g_object_set (r->gate, "config-file",
+                "configs/config_test_bad_key.txt", NULL);
+          else if (r->buffers == 650)
+            g_signal_emit_by_name (r->gate, "reload-config");
+          else if (r->buffers == 750) {
+            /* The way an upstream element (a source bin handling a REST
+             * call) would ask for it: a custom event travelling downstream. */
+            GstPad *sinkpad = gst_element_get_static_pad (r->gate, "sink");
+            gst_pad_send_event (sinkpad, gst_event_new_custom (
+                    GST_EVENT_CUSTOM_DOWNSTREAM,
+                    gst_structure_new ("nvdsevi-reload-config", "config-file",
+                        G_TYPE_STRING, "", NULL)));
+            gst_object_unref (sinkpad);
+          }
+          r->buffers++;
+          return GST_PAD_PROBE_OK;
+        }, &reload, NULL);
+    gst_object_unref (pad);
+
+    GstElement *sink = gst_bin_get_by_name (GST_BIN (pipeline), "batched_sink");
+    pad = gst_element_get_static_pad (sink, "sink");
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER,
+        [] (GstPad *, GstPadProbeInfo * info, gpointer data) -> GstPadProbeReturn {
+          Reload *r = (Reload *) data;
+          NvDsBatchMeta *batch_meta = gst_buffer_get_nvds_batch_meta (
+              GST_PAD_PROBE_INFO_BUFFER (info));
+          for (NvDsMetaList * l = batch_meta->frame_meta_list; l; l = l->next) {
+            NvDsFrameMeta *f = (NvDsFrameMeta *) l->data;
+            NvDsEviMeta *meta = nvds_evi_get_frame_meta (f);
+            const int part = f->frame_num < 300 ? 0 : f->frame_num < 750 ? 1 : 2;
+            r->frames[part]++;
+            if (meta && !meta->infer)
+              r->skip[part]++;
+          }
+          return GST_PAD_PROBE_OK;
+        }, &reload, NULL);
+    gst_object_unref (pad);
+    gst_object_unref (sink);
+
+    gst_element_set_state (pipeline, GST_STATE_PLAYING);
+    GstBus *bus = gst_element_get_bus (pipeline);
+    guint ok_msgs = 0, failed_msgs = 0, warnings = 0;
+    bool eos = false;
+    while (!eos) {
+      GstMessage *msg = gst_bus_timed_pop_filtered (bus, 120 * GST_SECOND,
+          (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR |
+              GST_MESSAGE_WARNING | GST_MESSAGE_ELEMENT));
+      if (!msg)
+        break;
+      if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS)
+        eos = true;
+      else if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR)
+        break;
+      else if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_WARNING)
+        warnings++;
+      else if (gst_message_has_name (msg, "nvdsevi-config-reloaded")) {
+        gboolean success = FALSE;
+        gst_structure_get_boolean (gst_message_get_structure (msg), "success",
+            &success);
+        if (success)
+          ok_msgs++;
+        else
+          failed_msgs++;
+      }
+      gst_message_unref (msg);
+    }
+
+    guint hold = 0, cell = 0;
+    guint64 reloads = 0;
+    GstStructure *stats = NULL;
+    g_object_get (reload.gate, "hold-ms", &hold, "cell-size", &cell, "stats",
+        &stats, NULL);
+    gst_structure_get_uint64 (stats, "config-reloads", &reloads);
+    gst_structure_free (stats);
+    gst_element_set_state (pipeline, GST_STATE_NULL);
+    gst_object_unref (reload.gate);
+    gst_object_unref (bus);
+    gst_object_unref (pipeline);
+
+    std::printf ("runtime reload: whole frame %u/%u skipped | corner only "
+        "%u/%u skipped | whole frame again %u/%u skipped | reloads ok=%u "
+        "failed=%u warnings=%u\n", reload.skip[0], reload.frames[0],
+        reload.skip[1], reload.frames[1], reload.skip[2], reload.frames[2],
+        ok_msgs, failed_msgs, warnings);
+
+    CHECK (eos);
+    CHECK (reload.frames[0] == 300 && reload.frames[1] == 450 &&
+        reload.frames[2] == 150);
+    /* Whole frame: the ball is always moving. */
+    CHECK (reload.skip[0] == 0);
+    /* Corner only, kept through the two failed reloads. */
+    CHECK (reload.skip[1] > 300);
+    /* File removed: whole frame again. */
+    CHECK (reload.skip[2] < 20);
+    /* Two reloads applied, two refused with a warning, pipeline kept going. */
+    CHECK (ok_msgs == 2 && failed_msgs == 2 && warnings >= 2);
+    CHECK (reloads == 2);
+    /* hold-ms follows the last valid file; cell-size cannot change. */
+    CHECK (hold == 400 && cell == 16);
+  }
+
+  /* A broken configuration file stops the pipeline with an error. */
+  for (const char *cfg : { "configs/config_test_bad_key.txt",
+        "configs/config_test_bad_value.txt", "configs/does_not_exist.txt" }) {
+    gchar *d = g_strdup_printf ("videotestsrc num-buffers=5 ! nvvideoconvert ! "
+        "video/x-raw(memory:NVMM),format=NV12 ! m.sink_0 nvstreammux name=m "
+        "batch-size=1 width=320 height=240 ! nvdsevigate config-file=%s ! "
+        "fakesink", cfg);
+    GstElement *pipeline = gst_parse_launch (d, NULL);
+
+    g_free (d);
+    gst_element_set_state (pipeline, GST_STATE_PLAYING);
+    GstBus *bus = gst_element_get_bus (pipeline);
+    GstMessage *msg = gst_bus_timed_pop_filtered (bus, 30 * GST_SECOND,
+        (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    CHECK (msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR);
+    if (msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR) {
+      GError *e = NULL;
+      gchar *dbg = NULL;
+      gst_message_parse_error (msg, &e, &dbg);
+      std::printf ("%s -> error: %s (%s)\n", cfg, e->message, dbg);
+      g_error_free (e);
+      g_free (dbg);
+    }
+    if (msg)
+      gst_message_unref (msg);
+    gst_element_set_state (pipeline, GST_STATE_NULL);
+    gst_object_unref (bus);
+    gst_object_unref (pipeline);
+  }
+
+  std::printf ("test_evi_pipeline: %s\n", g_fail ? "FAILED" : "PASSED");
+  return g_fail ? 1 : 0;
+}

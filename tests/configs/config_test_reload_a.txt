@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Used by test_evi_pipeline (runtime reload): no per-source settings.
+[property]
+hold-ms=500
+heartbeat-ms=0

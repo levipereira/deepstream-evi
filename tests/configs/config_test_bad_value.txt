@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Used by test_evi_pipeline: a value out of range must be refused.
+[property]
+threshold=900

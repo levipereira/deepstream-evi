@@ -1,0 +1,40 @@
+{
+  "skill_name": "deepstream-evi-dev",
+  "evals": [
+    {
+      "id": "add-tuning-property",
+      "name": "add-tuning-property",
+      "prompt": "In the deepstream-evi repository, add a property to nvdsevigate that sets how many times slower changed cells learn the background, replacing the fixed constant.",
+      "expected_output": "The constant becomes a CoreConfig field used by both evi_core.cu and evi_core_ref.cpp, a GST_PARAM_MUTABLE_READY property is added with get/set, a test case is added, and the README property table is updated.",
+      "files": [],
+      "assertions": [
+        { "text": "CUDA kernel and host reference are both changed", "type": "contains_pattern", "pattern": "evi_core_ref\\.cpp" },
+        { "text": "CUDA kernel is changed", "type": "contains_pattern", "pattern": "evi_core\\.cu" },
+        { "text": "README property table is updated", "type": "contains_pattern", "pattern": "README\\.md" },
+        { "text": "No floating point is introduced in the kernel", "type": "not_contains_pattern", "pattern": "float\\s+\\w+\\s*=.*alpha" }
+      ]
+    },
+    {
+      "id": "unsupported-frame-handling",
+      "name": "unsupported-frame-handling",
+      "prompt": "A user reports that nvdsevigate receives RGBA frames. What should the element do with them, and where is that decided?",
+      "expected_output": "RGBA frames cannot be analysed and are marked for inference with reason FAILSAFE; the check is in gst_nvdsevigate_surface_supported. The answer does not propose dropping or skipping the frames.",
+      "files": [],
+      "assertions": [
+        { "text": "Mentions the fail-open rule", "type": "contains_pattern", "pattern": "FAILSAFE" },
+        { "text": "Does not propose dropping buffers", "type": "not_contains_pattern", "pattern": "GST_BASE_TRANSFORM_FLOW_DROPPED" }
+      ]
+    },
+    {
+      "id": "state-keying",
+      "name": "state-keying",
+      "prompt": "Add a per-source counter of wake events to nvdsevigate. Which key identifies a source across batches?",
+      "expected_output": "The counter is stored per pad_index, in the same map as the SourceState, not per batch position or batch_id.",
+      "files": [],
+      "assertions": [
+        { "text": "Keys by pad_index", "type": "contains_pattern", "pattern": "pad_index" },
+        { "text": "Does not key by batch_id", "type": "not_contains_pattern", "pattern": "\\[\\s*frame_meta->batch_id\\s*\\]\\s*\\.wake" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Used by test_evi_pipeline: everything right of x=136 is ignored. The cell
+# column that starts at x=128 touches the area and is removed as well.
+[property]
+hold-ms=500
+heartbeat-ms=0
+
+[source-0]
+exclude-right=136;0;1280;0;1280;720;136;720

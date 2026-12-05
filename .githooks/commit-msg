@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Keep the commit history single-author: strip AI co-author trailers and
+# "generated with" footers from every commit message.
+msg="$1"
+tmp="$(mktemp)"
+grep -v -i -E '^[[:space:]]*co-authored-by:.*(claude|anthropic)|generated with.*claude|^[[:space:]]*🤖' "$msg" > "$tmp" || true
+# drop trailing blank lines
+awk '{ l[NR]=$0 } END { n=NR; while (n>0 && l[n] ~ /^[[:space:]]*$/) n--; for (i=1;i<=n;i++) print l[i] }' "$tmp" > "$msg"
+rm -f "$tmp"

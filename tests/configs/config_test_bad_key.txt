@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Used by test_evi_pipeline: an unknown key in a source group must be refused.
+[property]
+hold-ms=500
+
+[source-0]
+no-such-key=1

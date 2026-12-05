@@ -1,0 +1,13 @@
+################################################################################
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+################################################################################
+
+# Demo: "Hall Escada" camera. Only the clock the camera draws is ignored.
+# The points were taken from a 1277x718 screenshot of the video.
+[property]
+config-width=1277
+config-height=718
+
+[source-0]
+exclude-clock=920;8;1264;8;1264;74;920;74

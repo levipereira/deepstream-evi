@@ -1,0 +1,346 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+/**
+ * @file test_evi_core.cpp
+ * @brief Tests of the Adaptive EVI change detector: the CUDA implementation
+ *        must match the host reference bit for bit on synthetic frames, and
+ *        both must behave as specified. Also reports the detector timing.
+ *
+ * Usage: test_evi_core [--bench]
+ */
+
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#include "evi_core.h"
+
+using namespace evi;
+
+static int g_fail = 0;
+#define CHECK(c) do { if (!(c)) { std::printf ("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+
+struct Rng
+{
+  uint32_t s;
+  uint32_t next () { s = s * 1664525u + 1013904223u; return s >> 8; }
+};
+
+/* A synthetic camera: textured static scene, sensor noise, optional moving
+ * square and optional global brightness offset. */
+struct Camera
+{
+  uint32_t width, height, pitch, lead;
+  std::vector<uint8_t> scene;
+  std::vector<uint8_t> host;
+  uint8_t *dev = nullptr;
+  Rng rng;
+
+  Camera (uint32_t w, uint32_t h, uint32_t pitch_pad, uint32_t lead_bytes,
+      uint32_t seed) : width (w), height (h), pitch (w + pitch_pad),
+      lead (lead_bytes), rng { seed }
+  {
+    scene.resize ((size_t) w * h);
+    for (uint32_t y = 0; y < h; y++)
+      for (uint32_t x = 0; x < w; x++)
+        scene[(size_t) y * w + x] =
+            (uint8_t) (60 + ((x / 37 + y / 23) % 5) * 20 + (rng.next () % 9));
+    host.assign ((size_t) pitch * h + lead, 0);
+    cudaMalloc (&dev, host.size ());
+  }
+
+  ~Camera () { cudaFree (dev); }
+
+  void render (int noise, int brightness, int sq_x, int sq_y, int sq_size)
+  {
+    uint8_t *base = host.data () + lead;
+    for (uint32_t y = 0; y < height; y++) {
+      for (uint32_t x = 0; x < width; x++) {
+        int v = scene[(size_t) y * width + x] + brightness;
+        if (noise)
+          v += (int) (rng.next () % (2 * noise + 1)) - noise;
+        if (sq_size > 0 && (int) x >= sq_x && (int) x < sq_x + sq_size &&
+            (int) y >= sq_y && (int) y < sq_y + sq_size)
+          v = 230;
+        base[(size_t) y * pitch + x] = (uint8_t) std::max (0, std::min (255, v));
+      }
+    }
+    cudaMemcpy (dev, host.data (), host.size (), cudaMemcpyHostToDevice);
+  }
+
+  FrameInput input (bool device, uint32_t slot, uint32_t alpha,
+      uint32_t flags = 0) const
+  {
+    FrameInput in;
+    in.luma = (device ? dev : host.data ()) + lead;
+    in.pitch = pitch;
+    in.width = width;
+    in.height = height;
+    in.slot = slot;
+    in.alpha_q16 = alpha;
+    in.flags = flags;
+    return in;
+  }
+};
+
+static bool
+same (const FrameResult & a, const FrameResult & b)
+{
+  return std::memcmp (&a, &b, sizeof (FrameResult)) == 0;
+}
+
+static void
+run_both (Core & ref, Core & gpu, std::vector<FrameInput> host_in,
+    std::vector<FrameInput> dev_in, std::vector<FrameResult> & out)
+{
+  std::vector<FrameResult> r (host_in.size ()), g (host_in.size ());
+  CHECK (ref.process (host_in.data (), (uint32_t) host_in.size (), r.data ()));
+  CHECK (gpu.process (dev_in.data (), (uint32_t) dev_in.size (), g.data ()));
+  for (size_t i = 0; i < r.size (); i++) {
+    if (!same (r[i], g[i])) {
+      std::printf ("FAIL: frame %zu differs: ref changed=%u raw=%u off=%d "
+          "gpu changed=%u raw=%u off=%d\n", i, r[i].changed_cells,
+          r[i].raw_cells, r[i].offset, g[i].changed_cells, g[i].raw_cells,
+          g[i].offset);
+      g_fail++;
+    }
+  }
+  out = r;
+}
+
+static void
+test_behaviour (uint32_t row_step)
+{
+  CoreConfig cfg;
+  cfg.max_sources = 8;
+  cfg.max_batch = 8;
+  cfg.row_step = row_step;
+  std::string err;
+  auto ref = create_ref_core (cfg, err);
+  auto gpu = create_cuda_core (cfg, err);
+  if (!ref || !gpu) {
+    std::printf ("FAIL: core creation: %s\n", err.c_str ());
+    g_fail++;
+    return;
+  }
+
+  /* Aligned 1080p, unaligned 720p (odd pitch and base), 4K (cell doubles),
+   * and a size that is not a multiple of the cell. */
+  Camera cams[4] = {
+    Camera (1920, 1080, 0, 0, 1), Camera (1280, 720, 5, 3, 2),
+    Camera (3840, 2160, 0, 0, 3), Camera (650, 490, 2, 0, 4)
+  };
+  const uint32_t fast = 65536 / 8, slow = 216;
+  std::vector<FrameResult> out;
+
+  uint32_t cell, gw, gh;
+  compute_grid (cfg, 1920, 1080, cell, gw, gh);
+  CHECK (cell == 16 && gw == 120 && gh == 68);
+  compute_grid (cfg, 3840, 2160, cell, gw, gh);
+  CHECK (cell == 32 && gw == 120 && gh == 68);
+
+  /* Zone map on slot 3: left half disabled. */
+  compute_grid (cfg, 650, 490, cell, gw, gh);
+  std::vector<uint8_t> zone ((size_t) gw * gh, 1);
+  for (uint32_t y = 0; y < gh; y++)
+    for (uint32_t x = 0; x < gw / 2; x++)
+      zone[y * gw + x] = 0;
+  CHECK (ref->set_zone_map (3, zone.data (), gw, gh));
+  CHECK (gpu->set_zone_map (3, zone.data (), gw, gh));
+
+  auto step = [&] (uint32_t alpha, int noise, int bright, int sq, int size) {
+    std::vector<FrameInput> h, d;
+    for (uint32_t c = 0; c < 4; c++) {
+      /* The square of camera 3 stays in the disabled left half. */
+      int sx = c == 3 ? 20 : sq, sy = c == 3 ? 100 + sq / 8 : 200;
+      cams[c].render (noise, bright, sx, sy, size);
+      h.push_back (cams[c].input (false, c, alpha));
+      d.push_back (cams[c].input (true, c, alpha));
+    }
+    run_both (*ref, *gpu, h, d, out);
+  };
+
+  /* Static noisy scene: first frame resets, then nothing changes. */
+  step (fast, 2, 0, 0, 0);
+  for (uint32_t c = 0; c < 4; c++)
+    CHECK (out[c].flags & kResultReset);
+  CHECK (out[3].zone_cells == gw * gh - gh * (gw / 2));
+  for (int i = 0; i < 40; i++) {
+    step (fast, 2, 0, 0, 0);
+    if (i > 10)
+      for (uint32_t c = 0; c < 4; c++)
+        CHECK (out[c].changed_cells == 0 && !(out[c].flags & kResultReset));
+  }
+
+  /* Moving 96 px square: seen from its second frame, bbox around it. */
+  for (int i = 0; i < 12; i++) {
+    int sq = 300 + i * 24;
+    step (slow, 2, 0, sq, 96);
+    if (i == 0)
+      CHECK (out[0].changed_cells == 0 && out[0].raw_cells >= 25);
+    if (i >= 1) {
+      CHECK (out[0].changed_cells >= 20 && out[1].changed_cells >= 20);
+      CHECK (out[0].x0 * 16 <= (uint32_t) sq + 16 &&
+          out[0].x1 * 16 + 16 >= (uint32_t) sq + 80);
+      CHECK (out[0].y0 * 16 <= 216 && out[0].y1 * 16 + 16 >= 280);
+      CHECK (out[2].changed_cells >= 4);
+      /* Camera 3 moves only inside its disabled zone. */
+      CHECK (out[3].changed_cells == 0 && out[3].raw_cells == 0);
+    }
+  }
+
+  /* Square gone: quiet again after the temporal confirmation window. */
+  for (int i = 0; i < 6; i++)
+    step (slow, 2, 0, 0, 0);
+  CHECK (out[0].changed_cells == 0);
+
+  /* Global brightness step is removed as an offset, not reported as change. */
+  step (slow, 2, 12, 0, 0);
+  for (uint32_t c = 0; c < 4; c++) {
+    CHECK (out[c].offset >= 11 && out[c].offset <= 13);
+    CHECK (out[c].changed_cells == 0);
+  }
+
+  /* Same source twice in one batch: applied in order, equal to two calls. */
+  cams[0].render (2, 12, 500, 300, 96);
+  cams[1].render (2, 12, 0, 0, 0);
+  {
+    std::vector<FrameInput> h = { cams[0].input (false, 0, slow),
+      cams[1].input (false, 1, slow), cams[0].input (false, 0, slow) };
+    std::vector<FrameInput> d = { cams[0].input (true, 0, slow),
+      cams[1].input (true, 1, slow), cams[0].input (true, 0, slow) };
+    run_both (*ref, *gpu, h, d, out);
+    CHECK (out[0].changed_cells == 0 && out[2].changed_cells >= 20);
+  }
+
+  /* Explicit reset flag and a resolution change on a slot both reset. */
+  {
+    std::vector<FrameInput> h = { cams[0].input (false, 0, slow, kFrameReset),
+      cams[3].input (false, 1, slow) };
+    std::vector<FrameInput> d = { cams[0].input (true, 0, slow, kFrameReset),
+      cams[3].input (true, 1, slow) };
+    run_both (*ref, *gpu, h, d, out);
+    CHECK ((out[0].flags & kResultReset) && (out[1].flags & kResultReset));
+    CHECK (out[1].grid_w == gw && out[1].zone_cells == gw * gh);
+  }
+
+  /* Threshold is per frame: a 6-level step on half of the picture is a
+   * change at threshold 3 and none at threshold 20. */
+  {
+    Camera a (640, 480, 0, 0, 9), b (640, 480, 0, 0, 9);
+    std::vector<FrameResult> o;
+    for (int i = 0; i < 12; i++) {
+      a.render (0, 0, 0, 0, 0);
+      b.render (0, 0, 0, 0, 0);
+      if (i >= 10) {
+        for (Camera * c : { &a, &b }) {
+          for (uint32_t y = 0; y < 480; y++)
+            for (uint32_t x = 0; x < 240; x++)
+              c->host[(size_t) y * c->pitch + x] += 6;
+          cudaMemcpy (c->dev, c->host.data (), c->host.size (),
+              cudaMemcpyHostToDevice);
+        }
+      }
+      FrameInput ha = a.input (false, 4, slow), hb = b.input (false, 5, slow);
+      FrameInput da = a.input (true, 4, slow), db = b.input (true, 5, slow);
+      hb.threshold = db.threshold = 20;
+      run_both (*ref, *gpu, { ha, hb }, { da, db }, o);
+    }
+    CHECK (o[0].changed_cells >= 300 && o[1].changed_cells == 0);
+  }
+
+  /* Invalid input is rejected. */
+  FrameInput bad = cams[0].input (true, cfg.max_sources, slow);
+  FrameResult r;
+  CHECK (!gpu->process (&bad, 1, &r));
+  bad = cams[0].input (true, 0, slow);
+  CHECK (gpu->process (&bad, 1, &r));
+}
+
+static void
+bench (uint32_t streams, uint32_t w, uint32_t h, uint32_t row_step)
+{
+  CoreConfig cfg;
+  cfg.max_sources = streams;
+  cfg.max_batch = streams;
+  cfg.row_step = row_step;
+  std::string err;
+  auto gpu = create_cuda_core (cfg, err);
+  if (!gpu) {
+    std::printf ("bench: %s\n", err.c_str ());
+    return;
+  }
+  /* Two frame sets so that consecutive batches read different memory. */
+  const size_t bytes = (size_t) w * h;
+  std::vector<uint8_t *> mem (2 * streams, nullptr);
+  std::vector<uint8_t> host (bytes);
+  Rng rng { 7 };
+  for (auto & m : mem) {
+    for (auto & v : host)
+      v = (uint8_t) (100 + rng.next () % 5);
+    if (cudaMalloc (&m, bytes) != cudaSuccess) {
+      std::printf ("bench: out of GPU memory for %u streams\n", streams);
+      for (auto p : mem)
+        cudaFree (p);
+      return;
+    }
+    cudaMemcpy (m, host.data (), bytes, cudaMemcpyHostToDevice);
+  }
+  std::vector<FrameInput> in (streams);
+  std::vector<FrameResult> out (streams);
+  std::vector<double> us;
+  for (int it = 0; it < 220; it++) {
+    for (uint32_t s = 0; s < streams; s++) {
+      in[s].luma = mem[(it & 1) * streams + s];
+      in[s].pitch = w;
+      in[s].width = w;
+      in[s].height = h;
+      in[s].slot = s;
+      in[s].alpha_q16 = 216;
+    }
+    gpu->process (in.data (), streams, out.data ());
+    if (it >= 20)
+      us.push_back (gpu->last_process_us ());
+  }
+  std::sort (us.begin (), us.end ());
+  std::printf ("bench: %3u x %ux%u row-step=%u  median %.0f us  p99 %.0f us  "
+      "(%.2f us/frame)\n", streams, w, h, row_step, us[us.size () / 2],
+      us[us.size () * 99 / 100], us[us.size () / 2] / streams);
+  for (auto p : mem)
+    cudaFree (p);
+}
+
+int
+main (int argc, char **argv)
+{
+  test_behaviour (1);
+  test_behaviour (4);
+  std::printf ("test_evi_core: %s\n", g_fail ? "FAILED" : "PASSED");
+
+  if (argc > 1 && !std::strcmp (argv[1], "--bench")) {
+    bench (32, 1920, 1080, 1);
+    bench (64, 1920, 1080, 1);
+    bench (32, 1920, 1080, 4);
+    bench (64, 1920, 1080, 4);
+    bench (16, 3840, 2160, 1);
+  }
+  return g_fail ? 1 : 0;
+}

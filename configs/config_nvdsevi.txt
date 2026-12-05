@@ -1,0 +1,69 @@
+################################################################################
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+################################################################################
+
+# Sample configuration of the nvdsevigate element.
+#
+# [property] sets element properties for every source. Any writable property
+# of nvdsevigate can be used as a key; values here override the ones set on
+# the element.
+#
+# [source-N] overrides them for the source connected to nvstreammux sink_N.
+# Keys accepted in a [source-N] group:
+#   enable               0 turns the gate off for the source: every frame is
+#                        marked for inference and is not analysed
+#   exclude-<label>      polygon of an area to ignore, as x;y;x;y;... (3 points
+#                        or more). Several exclude-<label> keys can be given.
+#                        The whole frame is analysed except these areas; every
+#                        cell an area touches is left out. Exclude the clock
+#                        the camera draws on the picture: it changes every
+#                        second and would keep the source awake.
+#   exclusion-as-exit    1: an object entirely inside the excluded areas is
+#                        treated as gone and does not keep the source active.
+#                        0 (default): objects anywhere in the frame do, e.g. a
+#                        vehicle parked in an excluded area stays monitored.
+#                        With 0, movement in an excluded area never wakes the
+#                        source, but the heartbeat finds a detectable object
+#                        there within heartbeat-ms and the source then stays
+#                        active for as long as it is detected.
+#   threshold, noise-factor, min-cells, global-change-ratio,
+#   warmup-ms, hold-ms, object-hold-ms, heartbeat-ms, feedback-timeout-ms,
+#   background-tau-ms
+# A source without a group uses the [property] values and its whole frame.
+
+[property]
+enable=1
+# Coordinate space of the exclude-<label> points. They are scaled to the frame
+# size of each source. Leave both out to give the points in frame pixels.
+config-width=1920
+config-height=1080
+cell-size=16
+threshold=3
+noise-factor=4
+min-cells=3
+warmup-ms=2000
+hold-ms=2000
+object-hold-ms=3000
+heartbeat-ms=10000
+stats-interval=0
+# 1: hide the frames that do not need inference from the detector (needs
+# nvdseviungate after it). 0: only mark them.
+mode=1
+
+# Parking lot: the clock at the bottom right and the street behind the lot
+# are ignored.
+[source-0]
+exclude-clock=1500;1000;1900;1000;1900;1060;1500;1060
+exclude-street=0;0;1920;0;1920;380;0;300
+hold-ms=5000
+
+# Noisy night camera: less sensitive, slower heartbeat.
+[source-1]
+threshold=6
+min-cells=6
+heartbeat-ms=30000
+
+# Entrance camera: always inferred.
+[source-2]
+enable=0

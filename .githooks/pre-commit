@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Commits are authored by people. Refuse commits whose author or committer
+# is an AI assistant identity.
+for ident in "$(git var GIT_AUTHOR_IDENT)" "$(git var GIT_COMMITTER_IDENT)"; do
+  if printf '%s' "$ident" | grep -q -i -E 'claude|anthropic'; then
+    echo "pre-commit: commits must be authored by a person, got: $ident" >&2
+    exit 1
+  fi
+done

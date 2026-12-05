@@ -1,0 +1,21 @@
+################################################################################
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+################################################################################
+
+# Demo: "Portao Garagem - 02" camera. The area to watch is the street and the With exclusion-as-exit.
+# pavements in front of the camera:
+#   (5,300) (558,175) (905,268) (882,655) (20,648)
+# Everything around it is excluded, in three pieces: above (far end of the
+# street, houses, sky and the clock), right (the wall) and the thin borders at
+# the bottom and on the left. The points were taken from a 1201x672 screenshot
+# of the video.
+[property]
+config-width=1201
+config-height=672
+
+[source-0]
+exclude-above=0;0;1201;0;905;268;558;175;5;300;0;300
+exclude-right=905;268;1201;0;1201;672;882;672;882;655
+exclude-border=0;300;5;300;20;648;882;655;882;672;0;672
+exclusion-as-exit=1

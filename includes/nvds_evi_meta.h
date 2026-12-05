@@ -1,0 +1,150 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+/**
+ * @file nvds_evi_meta.h
+ * @brief Adaptive EVI (Efficient Video Inference) metadata.
+ *
+ * The nvdsevigate element attaches one NvDsEviMeta to every NvDsFrameMeta as
+ * an NvDsUserMeta of type NVDS_EVI_FRAME_META. The metadata carries the gate
+ * decision for the frame: whether it needs inference, why, and the change
+ * statistics the decision was based on.
+ *
+ * A frame with infer == FALSE carries no detections because it was not
+ * inferred, not because the scene was found empty. NvDsFrameMeta.bInferDone
+ * is FALSE on such a frame, except for sources with exclusion-as-exit, where
+ * nvdseviungate sets it so that the tracker ends the targets it still holds.
+ * Use infer, not bInferDone, to know whether the detector ran on a frame.
+ */
+
+#ifndef __NVDS_EVI_META_H__
+#define __NVDS_EVI_META_H__
+
+#include <glib.h>
+#include "nvdsmeta.h"
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+/** User meta type of NvDsEviMeta. */
+#define NVDS_EVI_FRAME_META \
+    (nvds_get_user_meta_type ((gchar *) "NVDSEVI.FRAME.META"))
+
+/** Version of the NvDsEviMeta layout. */
+#define NVDS_EVI_META_VERSION 2
+
+/** State of a source in the Adaptive EVI gate. */
+typedef enum
+{
+  /** Background model is forming; every frame is inferred. */
+  NVDS_EVI_STATE_WARMUP = 0,
+  /** Change seen recently; every frame is inferred. */
+  NVDS_EVI_STATE_ACTIVE = 1,
+  /** No change; only heartbeat frames are inferred. */
+  NVDS_EVI_STATE_IDLE = 2
+} NvDsEviState;
+
+/** Reason of the gate decision for a frame. */
+typedef enum
+{
+  /** Background model is forming. */
+  NVDS_EVI_REASON_WARMUP = 0,
+  /** Confirmed change inside the zones. */
+  NVDS_EVI_REASON_MOTION = 1,
+  /** Tail after the last change. */
+  NVDS_EVI_REASON_HOLD = 2,
+  /** Periodic safety inference while idle. */
+  NVDS_EVI_REASON_HEARTBEAT = 3,
+  /** Scene-wide change; the background model is rebuilt. */
+  NVDS_EVI_REASON_GLOBAL_CHANGE = 4,
+  /** The frame could not be analysed. */
+  NVDS_EVI_REASON_FAILSAFE = 5,
+  /** Idle; the frame does not need inference. */
+  NVDS_EVI_REASON_NO_CHANGE = 6,
+  /** The gate is disabled for the source; the frame was not analysed. */
+  NVDS_EVI_REASON_DISABLED = 7,
+  /** Objects are detected in the source. Requires nvdseviungate. */
+  NVDS_EVI_REASON_OBJECT = 8
+} NvDsEviReason;
+
+/** Holds the Adaptive EVI gate decision for one frame. */
+typedef struct
+{
+  /** Layout version, NVDS_EVI_META_VERSION. */
+  guint version;
+  /** unique-id of the nvdsevigate element that produced the metadata. */
+  guint unique_id;
+  /** TRUE if the frame needs inference. */
+  gboolean infer;
+  /** Reason of the decision. */
+  NvDsEviReason reason;
+  /** State of the source after this frame. */
+  NvDsEviState state;
+  /** Fraction of the enabled cells that changed, 0.0 to 1.0. */
+  gfloat score;
+  /** Cells that changed, confirmed in space and time. */
+  guint changed_cells;
+  /** Cells over threshold before confirmation. */
+  guint raw_cells;
+  /** Cells enabled for analysis. */
+  guint total_cells;
+  /** Global brightness offset removed before comparison, in grey levels. */
+  gint global_offset;
+  /** Bounding box of the changed cells, in pixels of the frame as batched
+   * by the stream muxer. Width and height are 0 when no cell changed. */
+  gfloat change_left;
+  gfloat change_top;
+  gfloat change_width;
+  gfloat change_height;
+  /** Consecutive frames of this source that did not need inference. */
+  guint64 frames_since_infer;
+  /** Per-source frame counter of the gate; restarts when the source resets. */
+  guint64 sequence;
+  /** Stream time of the frame used by the gate, in milliseconds. */
+  guint64 timestamp_ms;
+  /** Life of the source in the gate; changes when the source resets. */
+  guint epoch;
+  /** TRUE if the gate hid the frame from the inference element. */
+  gboolean gated;
+} NvDsEviMeta;
+
+/**
+ * Gets the Adaptive EVI metadata of a frame.
+ *
+ * @param[in] frame_meta  A pointer to the frame metadata.
+ * @return  A pointer to the NvDsEviMeta, or NULL if the frame has none.
+ */
+static inline NvDsEviMeta *
+nvds_evi_get_frame_meta (NvDsFrameMeta * frame_meta)
+{
+  NvDsMetaList *l;
+  NvDsMetaType type = NVDS_EVI_FRAME_META;
+
+  for (l = frame_meta->frame_user_meta_list; l != NULL; l = l->next) {
+    NvDsUserMeta *user_meta = (NvDsUserMeta *) l->data;
+    if (user_meta && user_meta->base_meta.meta_type == type)
+      return (NvDsEviMeta *) user_meta->user_meta_data;
+  }
+  return NULL;
+}
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* __NVDS_EVI_META_H__ */

@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Used by test_evi_gating: the upper half is excluded and exclusion-as-exit
+# is on: the vehicles are outside the excluded area and keep the source
+# active.
+[property]
+config-width=1280
+config-height=720
+
+[source-0]
+exclude-top=0;0;1280;0;1280;360;0;360
+exclusion-as-exit=1

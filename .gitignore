@@ -1,0 +1,12 @@
+*.o
+*.so
+*.so.*
+tests/test_evi_state
+tests/test_evi_core
+tests/test_evi_pipeline
+tests/media*/
+tests/test_evi_gating
+out/
+tests/evi_tracker_compare
+tests/evi_latency
+__pycache__/

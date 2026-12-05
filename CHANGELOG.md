@@ -1,0 +1,63 @@
+<!--
+SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Changelog
+
+All notable changes to this project are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0,
+properties, configuration keys and metadata may change between minor versions.
+
+## [Unreleased]
+
+## [0.3.0] - 2026-12-05
+
+First public release. Experimental: see "Project status" in the README.
+
+### Added
+- `nvdsevigate` element: per-source change detection on the luma plane with
+  CUDA kernels, a per-source state machine, and `NvDsEviMeta` with the
+  decision on every frame.
+- `nvdseviungate` element: placed after the primary inference element, it
+  restores the batch and reports to the gate which frames were inferred and
+  how many objects were found.
+- Gating with the stock `nvinfer`: frames that do not need inference are
+  hidden from the inference element by compacting the batch (`mode=1`).
+- A source stays active while objects are detected in it, only goes idle
+  once the frames inferred since its last activity came back empty, and is
+  inferred on every frame when results stop arriving.
+- Periodic inference of idle sources (`heartbeat-ms`).
+- Per-source settings in a configuration file, with excluded areas
+  (`exclude-<label>` polygons) for what must not wake a source, such as the
+  clock a camera draws on the picture.
+- `exclusion-as-exit`: an object entirely inside the excluded areas is
+  treated as gone, and the tracker targets it leaves behind are ended. Off
+  by default.
+- Reloading the configuration file while playing, through the `config-file`
+  property, the `reload-config` action signal or a `nvdsevi-reload-config`
+  custom event.
+- `debug-overlay`: decision, settings in effect, changed area and excluded
+  areas drawn by `nvdsosd`.
+- Host reference implementation of the detector, bit-identical to the CUDA
+  one; unit, pipeline and real-detector tests.
+- Tools to record and tabulate a run on video files, split a video into
+  skipped and inferred frames, build a with/without comparison clip, compare
+  tracking with and without gating, and measure per-element latency.
+- Development skill in `skills/deepstream-evi-dev`.
+
+### Verified on
+- DeepStream 9.0, 9.1 and 9.2, x86_64, `nvinfer` with the DeepStream sample
+  detector, the legacy stream muxer, and the IOU, NvSORT and NvDCF trackers.
+
+### Known limitations
+- Tested on few scenes and on one GPU; not ready for production.
+- No area of interest, only excluded areas. The test of an object against
+  the excluded areas uses its whole box, with no choice of anchor point and
+  no spatial hysteresis.
+- With `exclusion-as-exit`, `bInferDone` is set on frames that were not
+  inferred; `NvDsEviMeta.infer` tells whether the detector ran.
+
+[Unreleased]: https://github.com/levipereira/deepstream-evi/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/levipereira/deepstream-evi/releases/tag/v0.3.0

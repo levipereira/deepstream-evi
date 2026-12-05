@@ -1,0 +1,214 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+/**
+ * @file evi_state.cpp
+ * @brief Per-source decision state machine of Adaptive EVI.
+ */
+
+#include "evi_state.h"
+
+#include <algorithm>
+
+namespace evi {
+
+/* A timestamp jump larger than this restarts the warm-up. */
+static const uint64_t kMaxGapMs = 5000;
+
+void
+SourceState::reset ()
+{
+  const uint32_t epoch = m_epoch + 1;
+
+  *this = SourceState ();
+  m_epoch = epoch;
+}
+
+void
+SourceState::report (uint32_t epoch, uint64_t t_ms, bool inferred,
+    uint32_t objects)
+{
+  if (epoch != m_epoch || !inferred)
+    return;
+
+  if (!m_ack_seen || t_ms > m_last_ack)
+    m_last_ack = t_ms;
+  m_ack_seen = true;
+  if (objects > 0) {
+    if (!m_object_seen || t_ms > m_last_object)
+      m_last_object = t_ms;
+    m_object_seen = true;
+  }
+  /* Frames are reported in order: everything up to t_ms is acknowledged. */
+  if (m_unacked) {
+    if (t_ms >= m_last_infer)
+      m_unacked = false;
+    else if (t_ms >= m_unacked_since)
+      m_unacked_since = t_ms;
+  }
+}
+
+Prepare
+SourceState::prepare (const StateConfig & cfg, uint64_t t_ms)
+{
+  if (m_started && (t_ms < m_last_t || t_ms - m_last_t > kMaxGapMs))
+    reset ();
+
+  uint64_t dt = m_started ? t_ms - m_last_t : 0;
+  m_now = t_ms;
+  m_last_t = t_ms;
+
+  Prepare p;
+  p.reset = m_pending_reset;
+  if (!m_started || m_pending_reset) {
+    m_started = true;
+    m_pending_reset = false;
+    m_state = State::WARMUP;
+    m_warm_start = t_ms;
+    m_last_infer = t_ms;
+  }
+
+  uint64_t tau = cfg.background_tau_ms;
+  if (m_state == State::WARMUP)
+    tau = std::min (tau, cfg.warmup_ms / 4);
+  tau = std::max<uint64_t> (tau, 1);
+  p.alpha_q16 = (uint32_t) std::min<uint64_t> (dt * 65536 / tau, 65536);
+  p.learn_all = m_state == State::WARMUP;
+  return p;
+}
+
+bool
+SourceState::sleep_allowed (const StateConfig & cfg) const
+{
+  uint64_t required = m_last_change + cfg.hold_ms;
+
+  if (m_object_seen)
+    required = std::max (required, m_last_object + cfg.object_hold_ms);
+  return m_ack_seen && m_last_ack >= required;
+}
+
+Decision
+SourceState::update (const StateConfig & cfg, const FrameResult * r)
+{
+  Decision d;
+  d.wake = false;
+  m_sequence++;
+
+  /* A global change is a jump of the cells over threshold, not a busy scene. */
+  const bool busy = r && r->zone_cells > 0 &&
+      (double) r->raw_cells > cfg.global_change_ratio * r->zone_cells;
+  const bool calm = r && r->zone_cells > 0 &&
+      (double) r->raw_cells <= cfg.global_change_ratio * r->zone_cells / 2;
+  const bool global = busy && m_prev_calm;
+  if (r)
+    m_prev_calm = calm;
+
+  if (!r) {
+    d.infer = true;
+    d.reason = Reason::FAILSAFE;
+  } else if (m_state == State::WARMUP) {
+    d.infer = true;
+    d.reason = Reason::WARMUP;
+    if (m_now - m_warm_start >= cfg.warmup_ms) {
+      m_state = State::ACTIVE;
+      m_last_change = m_now;
+    }
+  } else if (global) {
+    d.infer = true;
+    d.reason = Reason::GLOBAL_CHANGE;
+    d.wake = m_state == State::IDLE;
+    m_pending_reset = true;
+  } else if (r->changed_cells >= cfg.min_cells) {
+    d.infer = true;
+    d.reason = Reason::MOTION;
+    d.wake = m_state == State::IDLE;
+    m_state = State::ACTIVE;
+    m_last_change = m_now;
+  } else if (cfg.feedback && m_unacked &&
+      m_now - m_unacked_since > cfg.feedback_timeout_ms) {
+    /* Frames are not coming back inferred: never sleep on missing data. */
+    d.infer = true;
+    d.reason = Reason::FAILSAFE;
+    d.wake = m_state == State::IDLE;
+    m_state = State::ACTIVE;
+  } else if (cfg.feedback && m_object_seen &&
+      m_now - m_last_object < cfg.object_hold_ms) {
+    d.infer = true;
+    d.reason = Reason::OBJECT;
+    d.wake = m_state == State::IDLE;
+    m_state = State::ACTIVE;
+  } else if (m_state == State::ACTIVE && m_now - m_last_change < cfg.hold_ms) {
+    d.infer = true;
+    d.reason = Reason::HOLD;
+  } else if (m_state == State::ACTIVE && cfg.feedback && !sleep_allowed (cfg)) {
+    /* Wait until the frames inferred after the last activity came back
+     * without objects. */
+    d.infer = true;
+    d.reason = Reason::HOLD;
+  } else {
+    m_state = State::IDLE;
+    if (cfg.heartbeat_ms > 0 && m_now - m_last_infer >= cfg.heartbeat_ms) {
+      d.infer = true;
+      d.reason = Reason::HEARTBEAT;
+    } else {
+      d.infer = false;
+      d.reason = Reason::NO_CHANGE;
+    }
+  }
+
+  if (d.infer && !m_unacked) {
+    m_unacked = true;
+    m_unacked_since = m_now;
+  }
+  if (d.infer) {
+    m_last_infer = m_now;
+    m_frames_since_infer = 0;
+  } else {
+    m_frames_since_infer++;
+  }
+  d.state = m_pending_reset ? State::WARMUP : m_state;
+  return d;
+}
+
+const char *
+state_name (State s)
+{
+  switch (s) {
+    case State::WARMUP: return "warmup";
+    case State::ACTIVE: return "active";
+    case State::IDLE: return "idle";
+  }
+  return "unknown";
+}
+
+const char *
+reason_name (Reason r)
+{
+  switch (r) {
+    case Reason::WARMUP: return "warmup";
+    case Reason::MOTION: return "motion";
+    case Reason::HOLD: return "hold";
+    case Reason::HEARTBEAT: return "heartbeat";
+    case Reason::GLOBAL_CHANGE: return "global-change";
+    case Reason::FAILSAFE: return "failsafe";
+    case Reason::NO_CHANGE: return "no-change";
+    case Reason::DISABLED: return "disabled";
+    case Reason::OBJECT: return "object";
+  }
+  return "unknown";
+}
+
+} // namespace evi

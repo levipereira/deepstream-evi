@@ -1,0 +1,808 @@
+<!--
+SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Adaptive EVI — Efficient Video Inference for DeepStream
+
+[![Status: experimental](https://img.shields.io/badge/status-experimental-orange)](#project-status)
+[![Version](https://img.shields.io/badge/version-0.3.0-blue)](CHANGELOG.md)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
+[![Checks](https://github.com/levipereira/deepstream-evi/actions/workflows/checks.yml/badge.svg)](https://github.com/levipereira/deepstream-evi/actions/workflows/checks.yml)
+
+[![DeepStream](https://img.shields.io/badge/DeepStream-9.0%20%7C%209.1%20%7C%209.2-76B900?logo=nvidia&logoColor=white)](#requirements)
+[![CUDA](https://img.shields.io/badge/CUDA-13.1%20%7C%2013.2-76B900?logo=nvidia&logoColor=white)](#requirements)
+[![Platform](https://img.shields.io/badge/platform-x86__64%20dGPU-lightgrey)](#requirements)
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](CONTRIBUTING.md)
+
+Adaptive EVI is a GStreamer plugin for the NVIDIA DeepStream SDK that stops
+running inference on cameras where nothing is happening. The video keeps
+flowing through the pipeline; only the detector stops receiving the frames of
+an empty, unchanging scene, and starts again on the frame where something
+changes.
+
+![The same camera without and with Adaptive EVI](docs/images/street_with_and_without_evi.gif)
+
+*The same 40 seconds of a street camera, twice. Left: a normal pipeline, every
+frame goes to the detector. Right: with Adaptive EVI, the detector only runs
+when something enters the outlined area. In this clip 148 of 480 frames were
+inferred, 69% fewer; over the whole 4.5-minute recording, 57% fewer. No object
+that crossed the outlined area was missed. Clip played at 2×.*
+
+In a fleet where a large share of the cameras is idle most of the time
+(parking lots at night, corridors, perimeters), that idle share is GPU capacity
+that can be returned to the cameras where something is happening.
+
+This is an independent community project. It is not an NVIDIA product.
+
+## What it does
+
+- **Skips inference on empty scenes.** A camera with no change in the picture
+  and no detected object is not sent to the detector. Nothing is dropped:
+  every frame still reaches the encoder, the recorder and the display.
+- **Wakes on the frame that changes.** Change is detected on the GPU, per
+  camera, in about a quarter of a millisecond per batch.
+- **Keeps watching while an object is there.** A car that arrives and parks
+  keeps being inferred and tracked for as long as the detector sees it,
+  although nothing moves.
+- **Excluded areas.** Polygons mark what must not wake a camera: the clock it
+  draws on the picture, trees, a road in the background.
+- **Follows an object wherever it goes.** By default an object that was
+  detected keeps the camera active even after it moves into an excluded area.
+  Optionally, entering an excluded area counts as leaving the scene.
+- **Looks again from time to time.** While a camera is idle, one frame is
+  inferred at a set interval, to catch anything change detection cannot see.
+- **Per-camera settings, changeable while running.** Each camera can have its
+  own sensitivity, timings and excluded areas, reloaded without a restart.
+- **Works with the stock `nvinfer`.** No fork and no patch of DeepStream.
+
+## Quick example
+
+Two elements go around the primary detector:
+
+```bash
+gst-launch-1.0 \
+  nvstreammux name=m batch-size=2 width=1920 height=1080 batched-push-timeout=40000 ! \
+  nvdsevigate config-file=evi.txt ! \
+  nvinfer config-file-path=pgie.txt ! \
+  nvdseviungate operate-on-class-ids="0;1;2" ! \
+  nvtracker ... ! nvdsosd ! ... \
+  uridecodebin uri=rtsp://camera-0 ! m.sink_0 \
+  uridecodebin uri=rtsp://camera-1 ! m.sink_1
+```
+
+`evi.txt`, with one group per camera that needs something different:
+
+```ini
+[property]
+config-width=1920
+config-height=1080
+# Look at an idle camera once every 10 s.
+heartbeat-ms=10000
+
+# Camera 0: ignore the clock it draws and the street behind the gate.
+[source-0]
+exclude-clock=1500;20;1900;20;1900;80;1500;80
+exclude-street=0;0;1920;0;1920;380;0;300
+
+# Camera 1: also treat an object that goes into an excluded area as gone.
+[source-1]
+exclude-clock=1500;20;1900;20;1900;80;1500;80
+exclude-far-end=600;0;1920;0;1920;300;600;250
+exclusion-as-exit=1
+```
+
+Every frame then carries an `NvDsEviMeta` that says whether it was inferred
+and why, and the elements report how many frames they saved. The sections
+below describe each piece: [how it works](#how-it-works), the
+[properties](#gst-properties), the [configuration file](#configuration-file),
+[trackers](#trackers) and the [measurements](#measured).
+
+## Project status
+
+> **Experimental. Not ready for production.**
+>
+> The plugin works and is tested, but on few scenes. It has not been run on
+> enough cameras, lighting conditions, detectors and pipelines to be trusted
+> with a production deployment, and its properties, configuration keys and
+> metadata may still change before 1.0.
+
+What has been verified:
+
+- DeepStream 9.0, 9.1 and 9.2, x86_64, one GPU (RTX 2070 SUPER).
+- `nvinfer` as primary detector with the DeepStream sample detector, the
+  legacy `nvstreammux`, and the IOU, NvSORT and NvDCF trackers.
+- Five recordings from three cameras: a rural highway (three 30-minute
+  daytime recordings), a residential street and an indoor hall.
+- Unit, pipeline and real-detector tests, described under [Tests](#tests).
+
+What has not:
+
+- Night, infrared, rain, snow, PTZ cameras, crowded scenes.
+- Live RTSP sources, sources added and removed at run time, long runs.
+- Fleets: the largest run had four cameras in one batch.
+- A production detector, `nvinferserver`, the new stream muxer, Jetson.
+- GPU load and the number of cameras per GPU with and without gating.
+
+If you try it on your cameras, please open a
+[field report](https://github.com/levipereira/deepstream-evi/issues/new?template=field_report.md),
+whatever the result. That is what moves the project towards production use.
+See [Limitations](#limitations) and the [Roadmap](#roadmap).
+
+## How it works
+
+```
+                 only the frames that need inference
+               ┌───────────────────────────────────────┐
+nvstreammux ─► nvdsevigate ─► nvinfer ─► nvdseviungate ─► nvtracker ─► ...
+               │   ▲                         │
+               │   └──── detections ─────────┘
+     per-source state on the GPU
+```
+
+Two elements work as a pair around the primary inference element:
+
+- **`nvdsevigate`**, right after `nvstreammux`, analyses every frame, decides
+  which ones need inference, and hides the others from the next element.
+- **`nvdseviungate`**, right after the inference element, puts the hidden
+  frames back and tells the gate which frames were inferred and how many
+  objects were found.
+
+After `nvdseviungate` the batch is exactly as `nvstreammux` produced it, with
+every frame in place. Frames that were not inferred carry no object metadata
+and `bInferDone == FALSE` (with one exception, described under
+[Trackers](#trackers)). No buffer is dropped, copied or reordered.
+
+Without `nvdseviungate` the gate never hides a frame: it only attaches its
+decision as metadata, which is a way to measure what gating would save.
+
+### Change detection
+
+For every batched buffer `nvdsevigate`:
+
+1. Reads the luma plane of each frame directly from the NVMM surface with a
+   CUDA kernel (no copy, no colour conversion) and averages it into cells of
+   16×16 pixels (120×68 cells for 1080p).
+2. Compares each cell with a per-source background model. A cell changes when
+   its difference exceeds both a fixed threshold and a multiple of that
+   cell's own measured noise. A uniform brightness shift (auto exposure) is
+   measured as the median difference and removed first.
+3. Confirms changed cells in space (changed neighbours) and time (changed in
+   the previous frame too), and counts them.
+
+### Decision
+
+| State | Frames inferred | Leaves when |
+|---|---|---|
+| `WARMUP` | all | `warmup-ms` elapsed |
+| `ACTIVE` | all | conditions below |
+| `IDLE` | one every `heartbeat-ms` | a change is confirmed, or a heartbeat frame comes back with objects |
+
+A source stays `ACTIVE` while any of these holds:
+
+- a change was confirmed in the last `hold-ms` (reason `MOTION`, then `HOLD`);
+- objects were detected in the last `object-hold-ms` (reason `OBJECT`). A car
+  that arrives and parks keeps being inferred for as long as the detector
+  sees it, although nothing moves;
+- the frames inferred since the last change or detection have not all been
+  reported back without objects yet (reason `HOLD`). A source never goes idle
+  on results it has not seen.
+
+Safety rules:
+
+- A frame the gate cannot analyse is always inferred (`FAILSAFE`).
+- If frames sent for inference stop coming back as inferred for
+  `feedback-timeout-ms`, the source is inferred on every frame (`FAILSAFE`)
+  until they do.
+- A sudden jump to more than `global-change-ratio` of the cells over threshold
+  (lights, IR cut, camera moved) is inferred and restarts the warm-up.
+- While idle, one frame every `heartbeat-ms` is inferred. It catches what
+  change detection cannot: an object that is present but produced no change.
+
+The second and third conditions for staying active, and the feedback timeout,
+need `nvdseviungate`. Without it the decision uses change only.
+
+### What is per source and what is global
+
+State is always per source: every camera has its own background model, noise
+estimate, state machine and counters, keyed by its `nvstreammux` pad index, so
+one camera sleeps while its neighbour in the same batch stays active.
+
+Settings are element-wide by default and can be overridden per source in a
+[configuration file](#configuration-file).
+
+## Requirements
+
+- DeepStream SDK 9.0, 9.1 or 9.2, x86_64 with an NVIDIA dGPU
+- CUDA toolkit of the DeepStream release (13.1 for 9.0, 13.2 for 9.1 and 9.2)
+- GStreamer 1.0 development packages
+
+Built and tested in `nvcr.io/nvidia/deepstream:9.0-triton-multiarch`,
+`nvcr.io/nvidia/deepstream:9.1-triton-multiarch` and
+`ghcr.io/nvidia/deepstream:9.2-triton-multiarch`. Jetson is not supported
+yet: frames in `NVBUF_MEM_SURFACE_ARRAY` memory are marked `FAILSAFE`.
+
+## Build
+
+```bash
+make CUDA_VER=13.2                 # builds libnvdsgst_evi.so
+sudo make install CUDA_VER=13.2    # copies it to the DeepStream plugin dir
+```
+
+Inside a container, with the repository mounted:
+
+```bash
+scripts/docker_run.sh make CUDA_VER=13.2
+DS_IMAGE=nvcr.io/nvidia/deepstream:9.0-triton-multiarch scripts/docker_run.sh make CUDA_VER=13.1
+```
+
+## Use
+
+```bash
+export GST_PLUGIN_PATH=$PWD/src/gst-plugins/gst-nvdsevi
+gst-launch-1.0 -m \
+  nvstreammux name=m batch-size=2 width=1920 height=1080 batched-push-timeout=40000 ! \
+  nvdsevigate stats-interval=5 ! \
+  nvinfer config-file-path=<pgie config> ! \
+  nvdseviungate ! \
+  nvtracker ... ! nvdsosd ! ... \
+  uridecodebin uri=<camera 0> ! m.sink_0 \
+  uridecodebin uri=<camera 1> ! m.sink_1
+```
+
+Place `nvdsevigate` and `nvdseviungate` directly around the primary inference
+element. Nothing that reads the batch (a tracker, `nvdspreprocess`,
+`nvvideoconvert`, a tiler, a demuxer) may sit between them; a `queue` is fine.
+The two elements find each other on their own, through a query the gate sends
+downstream.
+
+Build the detector engine with a dynamic batch (the default when `nvinfer`
+builds it from ONNX): the saving comes from the detector running on a smaller
+batch. A static-batch engine or DLA runs the full batch whatever it is given.
+
+### Try it on your own videos
+
+`scripts/run_video.sh` runs video files through the complete pipeline with the
+DeepStream sample detector and writes what is needed to judge the result:
+
+```bash
+EVI_VIDEOS=~/videos scripts/docker_run.sh \
+  scripts/run_video.sh -o out/test1 /videos/quiet.mp4 /videos/busy.mp4
+```
+
+`EVI_VIDEOS` mounts a directory of videos read-only at `/videos` in the
+container.
+
+| Output | Content |
+|---|---|
+| `recording.mp4` | The streams side by side, with detections and, on each stream, `EVI INFER/SKIP \| state \| reason \| changed cells` and the area that changed |
+| `decisions.csv` | One line per frame: decision, reason, state, changed cells, brightness offset, timestamp |
+| `detections.csv` | One line per frame sent for inference: inferred, objects |
+| `objects.csv` | One line per object counted as presence: class, confidence, box |
+| `summary.txt` | Per source: frames inferred and skipped, share of inference saved, frames per reason |
+
+Options: `-m 0` to measure without gating, `-c FILE` for a configuration file
+with per-source settings and excluded areas, `-p "hold-ms=5000 threshold=5"` for gate
+properties, `-u "operate-on-class-ids=0;1;2"` for ungate properties, `-i FILE`
+for another `nvinfer` configuration.
+
+For a reference run in which every frame is inferred but still logged, to
+compare what gating skipped, use `-p "warmup-ms=4000000000"`.
+
+**Check which classes keep your cameras awake.** Any object the detector
+reports counts as presence by default. A detector that reports static scene
+furniture (the sample detector reports road signs) keeps a camera awake
+forever; restrict presence with `operate-on-class-ids`.
+
+## Gst properties
+
+### nvdsevigate
+
+| Property | Meaning | Type and range | Default |
+|---|---|---|---|
+| `unique-id` | Identifier written to the metadata | Unsigned integer | 31 |
+| `gpu-id` | GPU the detector runs on; must be the GPU that holds the frames | Unsigned integer | 0 |
+| `enable` | When false, buffers pass through and no metadata is attached | Boolean | true |
+| `mode` | `0`: measure only, every frame reaches the detector. `1`: gate, frames that do not need inference are hidden from it. Needs `nvdseviungate` | 0 or 1 | 1 |
+| `config-file` | Path of a [configuration file](#configuration-file). Setting it while playing reloads the file | String | |
+| `debug-overlay` | Attach display metadata with the decision, the settings in effect, the changed area (yellow box) and the excluded areas (shaded red), drawn by `nvdsosd` | Boolean | false |
+| `exclusion-as-exit` | When true, an object entirely inside the excluded areas of its source is treated as gone and does not keep the source active ¹ ² | Boolean | false |
+| `max-sources` | Sources (mux pad indexes) the gate keeps state for; also the largest batch | 1 to 65536 | 256 |
+| `max-cells` | Maximum cells per source; the cell size doubles until the grid fits | 64 to 1048576 | 8192 |
+| `cell-size` | Edge of a cell in pixels | 4 to 256 | 16 |
+| `row-step` | Reads one luma row out of this many | 1 to 16 | 1 |
+| `threshold` | Minimum difference to the background, in grey levels ¹ | 1 to 255 | 3 |
+| `noise-factor` | A cell changes when it exceeds this many times its own noise ¹ | 0 to 64 | 4 |
+| `min-neighbors` | Changed neighbour cells needed to confirm a cell | 0 to 8 | 1 |
+| `min-cells` | Confirmed cells needed to mark a frame as changed ¹ | Unsigned integer | 3 |
+| `global-change-ratio` | Jump in the fraction of cells over threshold treated as a scene-wide change ¹ | 0.0 to 1.0 | 0.5 |
+| `warmup-ms` | Time every frame of a new or reset source is inferred ¹ | Milliseconds | 2000 |
+| `hold-ms` | Time a source keeps being inferred after its last change ¹ | Milliseconds | 2000 |
+| `object-hold-ms` | Time a source keeps being inferred after the last frame with objects ¹ ² | Milliseconds | 3000 |
+| `heartbeat-ms` | Interval between safety inferences while idle; 0 disables ¹ | Milliseconds | 10000 |
+| `feedback-timeout-ms` | Time without inference results after which a source is inferred on every frame ¹ ² | Milliseconds | 5000 |
+| `background-tau-ms` | Time constant of the background model; changed cells adapt 4 times slower ¹ | Milliseconds | 10000 |
+| `stats-interval` | Seconds between `nvdsevi-stats` bus messages; 0 disables | Seconds | 0 |
+| `stats` | Counters since start (read only) | GstStructure | |
+
+¹ Can be overridden per source in the configuration file.
+² Needs `nvdseviungate`.
+
+The properties that size GPU memory and the kernels (`max-sources`,
+`max-cells`, `cell-size`, `row-step`, `min-neighbors`, `gpu-id`) and
+`unique-id` are fixed once the element starts. The others can be changed
+while playing, and take effect on the next buffer. See
+[Changing settings while playing](#changing-settings-while-playing).
+
+`stats` and the `nvdsevi-stats` message carry `frames`, `frames-infer`,
+`frames-skip`, `frames-gated` (really hidden from the detector),
+`batches-compacted`, `frames-failsafe`, `frames-disabled`, `reports`, `linked`,
+`wake-events`, `global-changes`, `gate-us-avg` and `gate-us-max`.
+
+### nvdseviungate
+
+| Property | Meaning | Type and range | Default |
+|---|---|---|---|
+| `operate-on-gie-id` | Count only the objects of the inference element with this `unique-id` as presence; -1 counts any | Integer | -1 |
+| `operate-on-class-ids` | Count only these class IDs as presence, e.g. `0;2`; empty counts every class | String | |
+| `stats` | Counters since start (read only) | GstStructure | |
+
+Use `operate-on-class-ids` when the detector also outputs classes that should
+not keep a camera awake (road signs, for example).
+
+`stats` carries `linked`, `batches`, `batches-restored`, `frames`,
+`frames-restored`, `frames-inferred`, `frames-not-inferred`,
+`frames-with-objects`, `objects-in-excluded-areas`, `frames-marked-empty` and `violations` (hidden frames that came back
+inferred, which means an element between the pair does not follow the frame
+count of the batch).
+
+## Configuration file
+
+`config-file` points to a key file in the style of the DeepStream plugin
+configuration files. See [`configs/config_nvdsevi.txt`](configs/config_nvdsevi.txt).
+
+```ini
+[property]
+config-width=1920
+config-height=1080
+hold-ms=2000
+heartbeat-ms=10000
+
+# Parking lot: the clock the camera draws and the street behind the lot are
+# ignored.
+[source-0]
+exclude-clock=1500;1000;1900;1000;1900;1060;1500;1060
+exclude-street=0;0;1920;0;1920;380;0;300
+hold-ms=5000
+
+# Noisy night camera.
+[source-1]
+threshold=6
+min-cells=6
+
+# Entrance: always inferred.
+[source-2]
+enable=0
+```
+
+- **`[property]`** (required) sets element properties for every source. Any
+  writable property of the element is a valid key, and a value here overrides
+  the one set on the element. `config-width` and `config-height` give the
+  coordinate space of the polygon points, which are scaled to the frame size
+  of each source; without them the points are in frame pixels.
+- **`[source-N]`** overrides the settings for the source connected to
+  `nvstreammux` `sink_N`. A source without a group uses the `[property]`
+  values and its whole frame.
+
+| `[source-N]` key | Meaning |
+|---|---|
+| `enable` | `0` turns the gate off for the source: every frame is marked for inference with reason `DISABLED` and is not analysed |
+| `exclude-<label>` | Area to ignore, as a polygon `x;y;x;y;...` of three points or more. Several keys can be given. See [Excluded areas](#excluded-areas) |
+| `exclusion-as-exit` | `1`: an object entirely inside the excluded areas is treated as gone; see [Excluded areas and objects](#excluded-areas-and-objects) |
+| `threshold`, `noise-factor`, `min-cells`, `global-change-ratio`, `warmup-ms`, `hold-ms`, `object-hold-ms`, `heartbeat-ms`, `feedback-timeout-ms`, `background-tau-ms` | Same meaning and range as the property of the same name |
+
+An unknown group or key, a value out of range or an unreadable file stops the
+element from starting, with the reason in the error message.
+
+### Excluded areas
+
+The whole frame of a source is analysed, except the areas you exclude. There
+is no "area of interest" to draw: anything not excluded can wake the source.
+
+```ini
+[source-0]
+exclude-clock=935;15;1270;15;1270;70;935;70
+exclude-trees=0;0;400;0;300;250;0;300
+```
+
+- Each area is a polygon with any number of points. Every cell the polygon
+  touches is left out (cells are 16×16 pixels by default).
+- Change inside an excluded area never wakes the source.
+- Forgetting to exclude something costs inference, never detections: the
+  source just wakes more often than it needed to.
+
+**Exclude the clock.** Most cameras draw a clock on the picture. Its digits
+change every second, which is a change like any other: left alone it wakes
+the source once a second and the source never goes idle. Other candidates are
+anything that moves and does not matter: vegetation, a flag, water, a road in
+the background, a screen.
+
+With `debug-overlay=1` the changed area is drawn on the picture; a small box
+that sits on the clock, or that keeps returning to the same tree, shows what
+to exclude.
+
+### Excluded areas and objects
+
+Excluded areas limit where *change* is looked for. By default they do not
+affect objects: an object detected anywhere in the frame keeps the source
+active. A vehicle that parks inside an excluded area stays monitored for as
+long as the detector sees it.
+
+An excluded area therefore decides what *wakes* a source, not what *keeps it
+awake*. For an object that is inside an excluded area:
+
+- Its movement does not wake the source.
+- The heartbeat still infers one frame every `heartbeat-ms`. If the detector
+  finds the object on that frame, the source wakes (reason `OBJECT`) and
+  every frame is inferred again.
+- The source then stays active for as long as the object is detected, and
+  goes idle `object-hold-ms` after the last detection.
+
+So a detectable object in an excluded area is found within `heartbeat-ms`
+and holds inference on from then. If that is not wanted, use
+`exclusion-as-exit`:
+
+| An object inside an excluded area | `exclusion-as-exit=0` (default) | `exclusion-as-exit=1` |
+|---|---|---|
+| Its movement wakes the source | no | no |
+| The heartbeat detects it | yes | yes |
+| It keeps the source active | yes | no |
+| It is detected and tracked while the source is active for another reason | yes | yes |
+
+On a street camera where only the near stretch of road is left to analyse,
+people at the far end of the street kept the source active by default (13%
+of inference saved); with `exclusion-as-exit=1` they did not (57% saved),
+and no object crossing the near stretch was missed in either case.
+
+![The same street camera with exclusion-as-exit off and on](docs/images/street_exclusion_as_exit.gif)
+
+*The same camera with `debug-overlay=1`. The area shaded in red is excluded.
+Left, `exclusion-as-exit` off: people at the far end of the street keep the
+camera inferring. Right, on: they do not.*
+
+With `exclusion-as-exit=1` (element property for all sources, or per source in
+the configuration file), an object whose box lies entirely inside the excluded
+areas of its source is treated as if it had left the scene. A vehicle that
+drives into an excluded area and parks there stops counting, and the source
+goes idle after `object-hold-ms` without any other object and without change.
+The same applies to an object that was inside an excluded area from the
+start. An object that overlaps any analysed cell still counts.
+
+The test uses the whole box, with no anchor point: an object counts while
+any part of its box is over an analysed cell, and is gone only when every
+cell under its box is excluded. An object on the border of an excluded area
+can alternate between the two from frame to frame; `object-hold-ms` absorbs
+that, since the source only goes idle after that long without any counted
+object. There is no spatial hysteresis and no choice of anchor point yet; see
+the [Roadmap](#roadmap).
+
+With a tracker, `exclusion-as-exit` lets a source go idle while the tracker
+still holds targets inside the excluded areas. So that the tracker does not
+keep predicting them, `nvdseviungate` hands the frames of such a source that
+were not inferred to the tracker as inferred and empty; see
+[Trackers](#trackers).
+
+Objects inside excluded areas are still detected and tracked while the source
+is active for another reason; they just do not keep it active. The option has
+no effect on a source without excluded areas, and needs `nvdseviungate`,
+whose `stats` count the objects left out as `objects-in-excluded-areas`.
+
+### Changing settings while playing
+
+Element-wide settings are properties and can be set at any time. Per-source
+settings and excluded areas are changed by reloading the configuration file, as with
+`nvdsanalytics`:
+
+| How | Effect |
+|---|---|
+| Set `config-file` | Loads that file on the next buffer; an empty string removes all per-source settings and excluded areas |
+| Emit the `reload-config` action signal | Reads the current file again, after it was edited |
+| Send a `nvdsevi-reload-config` custom downstream event | Same as the signal; with a `config-file` string field, same as setting the property |
+
+```c
+g_object_set (gate, "config-file", "/etc/evi/night.txt", NULL);
+g_signal_emit_by_name (gate, "reload-config");
+```
+
+- The reload replaces the per-source settings and the excluded areas. The background
+  model and the state of every source are kept, so cameras do not go through
+  a warm-up again.
+- The file is validated as a whole before anything is applied. If it is
+  invalid, a warning is posted, the previous settings stay in effect and the
+  pipeline keeps running.
+- `[property]` keys of properties that cannot change while playing are
+  ignored on a reload, with a warning in the log if the value differs.
+- After every reload the element posts a `nvdsevi-config-reloaded` element
+  message with `config-file` and `success`.
+
+#### REST
+
+The element is ready to be driven over REST, but no REST endpoint ships with
+this release.
+
+- The hook is in place and tested: `nvdsevi-reload-config` is a custom
+  downstream event, the same mechanism `nvmultiurisrcbin` uses to forward
+  `/api/v1/analytics/reload-config` to `nvdsanalytics`.
+- An application that starts the DeepStream REST server itself can already
+  register a custom endpoint (`custom_cb_endpt` in `nvds_rest_server.h`) and
+  send that event, or emit the signal, from its handler.
+- With `nvmultiurisrcbin`, which starts the REST server internally with a
+  fixed set of endpoints, an EVI endpoint needs a change in that element.
+  That is planned for a later release; see the [Roadmap](#roadmap).
+
+## Metadata
+
+`includes/nvds_evi_meta.h` defines `NvDsEviMeta`, attached to every
+`NvDsFrameMeta` as an `NvDsUserMeta` of type `NVDS_EVI_FRAME_META`. It survives
+`nvstreamdemux`.
+
+```c
+NvDsEviMeta *evi = nvds_evi_get_frame_meta (frame_meta);
+if (evi && !evi->infer) {
+  /* Not inferred: the frame has no detections because the detector did not
+   * run on it, not because the scene was found empty. */
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `infer` | The frame needs inference |
+| `gated` | The frame was hidden from the inference element |
+| `reason` | `WARMUP`, `MOTION`, `HOLD`, `OBJECT`, `HEARTBEAT`, `GLOBAL_CHANGE`, `FAILSAFE`, `NO_CHANGE` or `DISABLED` |
+| `state` | `WARMUP`, `ACTIVE` or `IDLE` after this frame |
+| `score` | Fraction of the enabled cells that changed |
+| `changed_cells`, `raw_cells`, `total_cells` | Confirmed, over-threshold and enabled cells |
+| `global_offset` | Brightness shift removed, in grey levels |
+| `change_left/top/width/height` | Bounding box of the change, in pixels of the frame as batched by the stream muxer |
+| `frames_since_infer` | Consecutive frames of the source that did not need inference |
+| `sequence`, `epoch`, `timestamp_ms` | Per-source frame counter, life of the source in the gate, and stream time of the frame |
+
+## Trackers
+
+`nvtracker` goes after `nvdseviungate` and receives every frame. On a frame
+that was not inferred it finds `bInferDone == FALSE`, as with the `interval`
+property of `nvinfer`.
+
+- Supported: IOU, NvSORT, NvDeepSORT and NvDCF. IOU, NvSORT and NvDCF were
+  run (see [Measured](#measured)); NvDeepSORT was not.
+- Keep `object-hold-ms` longer than the tracker's `maxShadowTrackingAge`
+  (in frames, converted with the stream frame rate). A source then only goes
+  idle after its targets have been terminated, and an idle source holds no
+  target. With the default tracker settings (`maxShadowTrackingAge` 38 to 51
+  frames) the default 3000 ms is enough at 20 fps and above.
+- Not supported: MaskTracker runs its image encoder on every frame of every
+  source, so gating the detector saves little.
+- The tracker itself is not gated. IOU and NvSORT do no work on a frame
+  without detections; NvDCF and NvDeepSORT still convert the batch surface.
+
+### Trackers and `exclusion-as-exit`
+
+Without `exclusion-as-exit` a source only goes idle when it has no object
+left, so the tracker holds no target for it. With `exclusion-as-exit` a
+source can go idle while an object is still being tracked inside an excluded
+area. Left alone, IOU and NvDCF keep reporting that target as a predicted
+box on every frame that is not inferred, for as long as the source is idle.
+NvSORT does not: in its sample configuration a target without a detection
+falls below `minTrackerConfidence` and is not reported.
+
+To make every tracker behave the same, `nvdseviungate` sets `bInferDone` on
+the frames it restores for a source with `exclusion-as-exit`. The tracker
+then sees an inferred frame without objects, stops reporting the target and
+ends it after `maxShadowTrackingAge`. This is the meaning of the option
+applied to tracking: the object is treated as gone.
+
+Consequences:
+
+- On those frames `bInferDone` no longer tells whether the detector ran. Use
+  `NvDsEviMeta.infer`, which is always right. Only `nvtracker` reads
+  `bInferDone` in the DeepStream elements.
+- An object in an excluded area that is still there at the next heartbeat is
+  detected again. If its target has not ended yet it keeps its ID; otherwise
+  it gets a new one. IDs of objects inside excluded areas are therefore not
+  stable while the source is idle. IDs of objects in the analysed area are
+  not affected.
+- `nvdseviungate` counts these frames in `stats` as `frames-marked-empty`.
+
+Measured on the street recording, tracker output on frames that were not
+inferred went from 2,029 objects (NvDCF) and 3,024 objects (IOU) to none,
+and every track crossing the analysed area was still reproduced on every
+frame with a single ID. With NvSORT there was none before or after.
+
+## Tests
+
+```bash
+make CUDA_VER=13.2 check            # detector (CUDA vs host reference) and state machine
+make CUDA_VER=13.2 check-pipeline   # metadata on every frame, configuration file
+make CUDA_VER=13.2 check-gating     # real gating with the sample detector
+make CUDA_VER=13.2 bench            # detector timing
+```
+
+Two tools for runs on your own videos are built with
+`make -C tests CUDA_VER=13.2 evi_tracker_compare evi_latency`; each prints its
+usage when run without arguments.
+
+`check` needs only CUDA and a GPU. The CUDA kernels use integer arithmetic
+and must match the host reference implementation bit for bit.
+
+`check-gating` runs `nvdsevigate ! nvinfer ! nvdseviungate` with the
+DeepStream sample detector and verifies that every frame of every source
+reaches the end once, in order and on the surface it entered with; that a
+frame is inferred if and only if the gate asked for it; that a motionless
+picture with vehicles is never put to sleep; and that no source sleeps when
+inference results stop arriving. The first run builds the TensorRT engine.
+
+### Measured
+
+Gating, four sources in one batch for 30 s, three static and one traffic
+video, DeepStream 9.1, sample detector:
+
+| Source | Frames | Sent to the detector | Hidden |
+|---|---|---|---|
+| static × 3 | 900 each | 125 each | 775 each (86%) |
+| traffic | 900 | 900 | 0 |
+
+A still picture with vehicles, 30 s: 900 of 900 frames inferred with
+`nvdseviungate` (reason `OBJECT`); without it the same picture is judged idle
+on 778 frames. With the vehicles inside an excluded area, 900 of 900 frames
+are still inferred by default, and 775 are hidden with `exclusion-as-exit=1`.
+
+Detector cost (submit, two kernels, result copy, synchronise), synthetic
+frames in device memory, RTX 2070 SUPER shared with a desktop session:
+
+| Batch | Median per batch | Per frame |
+|---|---|---|
+| 32 × 1080p | 0.24 ms | 7.4 µs |
+| 64 × 1080p | 0.42 ms | 6.5 µs |
+| 64 × 1080p, `row-step=4` | 0.16 ms | 2.5 µs |
+| 16 × 2160p | 0.40 ms | 25 µs |
+
+Real footage: three 30-minute recordings of a rural highway camera
+(1280×720, 15 fps, 81,500 frames, light traffic), in one batch, sample
+detector, DeepStream 9.1:
+
+| Run | Inference saved | Events with a moving object not inferred |
+|---|---|---|
+| defaults | 0% | 0 of 30 |
+| `operate-on-class-ids=0;1;2` | 41.7% (67%, 41%, 18% per camera) | 0 of 30 |
+| same, with everything but the road excluded | 69.6% (84%, 67%, 58% per camera) | 2 of 30, both in the excluded area |
+
+With defaults nothing was saved because the detector reported road signs in
+almost every frame. The events are those of a reference run with every frame
+inferred, grouped in time; "moving" means the detected box travelled at least
+40 pixels. In one event of the second run the first 12 frames with a
+detection (0.8 s) were not inferred. The events the gate did not infer in
+that run were detections below 0.5 confidence at fixed positions of an empty
+scene. This is one camera and one detector; it is not a general accuracy
+claim.
+
+Tracking on the same footage (cut to 27,000 frames per camera), comparing
+`nvinfer ! nvtracker` with `nvdsevigate ! nvinfer ! nvdseviungate !
+nvtracker`, presence restricted to classes 0, 1 and 2, sample tracker
+configurations (`tests/evi_tracker_compare`):
+
+| Tracker | Inference saved | Reference tracks with a moving object | Missed | Split over several IDs | Tracker output on frames not inferred |
+|---|---|---|---|---|---|
+| IOU | 42.1% | 11 | 0 | 0 | 0 |
+| NvSORT | 41.9% | 8 | 0 | 0 | 0 |
+| NvDCF | 42.2% | 18 | 0 | 0 | 0 |
+
+Every frame of those tracks was reproduced in the gated run. The traffic is
+light, so this shows that nothing broke on this footage, not how dense scenes
+behave.
+
+On a street camera with everything but the near stretch of road excluded
+(3,304 frames, 10 to 12 reference tracks crossing that stretch, depending on
+the tracker), every frame of those tracks inside the stretch was reproduced
+with a single ID, with and without `exclusion-as-exit`, for IOU, NvSORT and
+NvDCF, and the tracker output nothing on the frames that were not inferred.
+
+Latency, from the DeepStream component latency metadata
+(`tests/evi_latency`), three 720p cameras per batch, NvDCF tracker, in
+milliseconds per batch:
+
+| | Mean | p50 | p95 | p99 |
+|---|---|---|---|---|
+| `nvdsevigate`, real time | 0.24 | 0.21 | 0.45 | 0.79 |
+| `nvdsevigate`, pipeline saturated | 0.24 to 0.34 | 0.16 to 0.26 | 0.68 | 1.16 |
+| `nvdseviungate` | 0.003 to 0.010 | | 0.02 | 0.04 |
+
+| Mean time in `nvinfer` per batch | No EVI | EVI, `mode=0` | EVI, `mode=1` |
+|---|---|---|---|
+| Real time | 3.91 | 3.82 | 2.68 |
+| Pipeline saturated | 5.61 | 5.03 | 2.82 |
+
+With the pipeline saturated (files played as fast as possible), the mean
+latency of a frame from decoder to sink went from 35.3 ms without the
+elements to 23.6 ms with gating, in one run of each. GPU load and the maximum
+number of streams have not been measured yet.
+
+## Limitations
+
+- x86_64 dGPU only. Frames must be 8-bit NV12, I420 or GRAY8 in CUDA device
+  or unified memory on the GPU set by `gpu-id`. Anything else (RGBA, 10-bit,
+  system memory, another GPU) is marked `FAILSAFE` and always inferred.
+- Tested with `nvinfer` as the primary detector and the legacy
+  `nvstreammux`. `nvinferserver` follows the same frame count but has not
+  been run; the new stream muxer (`USE_NEW_NVSTREAMMUX=yes`) has not been run.
+- `nvmodelmux` as the primary inference element is not supported: it
+  demultiplexes the batch internally and would lose the hidden frames. Use
+  `mode=0` with it.
+- Only the primary detector is gated. Secondary classifiers need no gating,
+  since they do nothing on a frame without objects.
+- State is keyed by the mux `pad_index`; sources with a pad index of
+  `max-sources` or more are always inferred.
+- The object that keeps a camera awake must be one the detector reports. An
+  object the detector misses and that does not move is only looked for at
+  each heartbeat.
+- A parked object is slowly absorbed by the background model. When it leaves,
+  the camera wakes on the change as for any other.
+- Rain, snow, insects on the lens and moving vegetation keep a camera active.
+  That is safe but saves nothing for that camera.
+- A lighting change that affects the whole fleet (dusk, IR cut) wakes every
+  camera at once. Size the GPU for all cameras active.
+- Excluded areas are resolved to whole cells (16×16 pixels by default): an
+  area removes every cell it touches, so slightly more than the polygon.
+- The configuration file is INI only; there is no YAML variant.
+- With file sources, keep the `nvstreammux` `batch-size` no larger than the
+  number of sources; a larger batch can stall the decoder. This is a
+  property of the stream muxer, with or without this plugin.
+- A pipeline with `nvtracker` and file sources of different lengths did not
+  reach end of stream in our runs, with or without this plugin. The test
+  tools cut every source at the same number of frames.
+
+## Roadmap
+
+1. ~~Gate, metadata, per-source configuration and excluded areas.~~
+2. ~~Real gating around the primary detector and detection feedback.~~
+3. Measurements on real camera footage: GPU load, throughput, false wakes.
+4. Direction of the change, so movement in an uninteresting direction can
+   be ignored.
+5. Border of excluded areas with `exclusion-as-exit`: a choice of anchor
+   point (whole box today; bottom centre or centre of the box) and spatial
+   hysteresis, so that an object has to go further in to leave than to come
+   back. Real hysteresis needs the identity of the object, which is only
+   known after the tracker; a fixed margin is the simpler first step.
+6. REST control: an endpoint to reload the configuration through
+   `nvmultiurisrcbin`, which needs changes outside this plugin.
+7. Jetson, `nvinferserver`, the new stream muxer, gating the tracker.
+
+## Repository layout
+
+```
+includes/nvds_evi_meta.h              public metadata header
+src/gst-plugins/gst-nvdsevi/          plugin (libnvdsgst_evi.so)
+  gstnvdsevi.cpp                      plugin registration
+  gstnvdsevigate.{h,cpp}              nvdsevigate element
+  gstnvdseviungate.{h,cpp}            nvdseviungate element
+  gstnvdsevi_link.{h,cpp}             gate/ungate link, batch compaction
+  nvdsevi_property_parser.{h,cpp}     configuration file parser, excluded areas
+  evi_lib/evi_core.{h,cu}             change detector (CUDA)
+  evi_lib/evi_core_ref.cpp            change detector (host reference)
+  evi_lib/evi_state.{h,cpp}           per-source state machine
+configs/config_nvdsevi.txt            sample configuration file
+tests/                                unit, pipeline, gating and timing tests
+scripts/                              container, test media and video helpers
+skills/deepstream-evi-dev/            agent skill for working in this repo
+.github/                              issue and pull request templates, CI checks
+```
+
+## Contributing
+
+Issues, field reports and pull requests are welcome. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and submit a change,
+[CHANGELOG.md](CHANGELOG.md) for what changed in each version and
+[SECURITY.md](SECURITY.md) for reporting a security problem.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
