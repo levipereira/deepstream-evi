@@ -85,6 +85,13 @@ way.
 
 ## Real footage *(run)*
 
+- A background that keeps learning under a changed cell leaves a trace when
+  the object goes, and the source reports change for as long as the trace
+  takes to fade. People walking slowly towards a corridor camera showed it:
+  20 s of change after they had left. Strongly changed cells must not learn.
+  Freezing every changed cell is too much, though: on an outdoor camera,
+  shadows and light drift then pile up; weakly changed cells keep learning.
+
 - Camera clock overlays change every second. With the default `hold-ms` of
   2 s a source with a visible clock never goes idle; the area must be
   excluded with `exclude-<label>`. Seen on every real camera tried so far.

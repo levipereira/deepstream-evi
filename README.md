@@ -26,7 +26,7 @@ changes.
 *The same 40 seconds of a street camera, twice. Left: a normal pipeline, every
 frame goes to the detector. Right: with Adaptive EVI, the detector only runs
 when something enters the outlined area. In this clip 148 of 480 frames were
-inferred, 69% fewer; over the whole 4.5-minute recording, 57% fewer. No object
+inferred, 69% fewer; over the whole 4.5-minute recording, 67% fewer. No object
 that crossed the outlined area was missed. Clip played at 2×.*
 
 In a fleet where a large share of the cameras is idle most of the time
@@ -167,7 +167,13 @@ For every batched buffer `nvdsevigate`:
    its difference exceeds both a fixed threshold and a multiple of that
    cell's own measured noise. A uniform brightness shift (auto exposure) is
    measured as the median difference and removed first.
-3. Confirms changed cells in space (changed neighbours) and time (changed in
+3. Updates the background. Unchanged cells follow the scene. A weakly changed
+   cell (a shadow creeping, light drifting) follows it four times slower. A
+   strongly changed cell, which is what an object produces, does not learn at
+   all, so that whatever passes through leaves the background as it was; only
+   if the change stays for four background time constants is the cell
+   absorbed.
+4. Confirms changed cells in space (changed neighbours) and time (changed in
    the previous frame too), and counts them.
 
 ### Decision
@@ -321,7 +327,7 @@ forever; restrict presence with `operate-on-class-ids`.
 | `object-hold-ms` | Time a source keeps being inferred after the last frame with objects ¹ ² | Milliseconds | 3000 |
 | `heartbeat-ms` | Interval between safety inferences while idle; 0 disables ¹ | Milliseconds | 10000 |
 | `feedback-timeout-ms` | Time without inference results after which a source is inferred on every frame ¹ ² | Milliseconds | 5000 |
-| `background-tau-ms` | Time constant of the background model; changed cells adapt 4 times slower ¹ | Milliseconds | 10000 |
+| `background-tau-ms` | Time constant of the background model. A cell that stays strongly changed for 4 times this long is absorbed into it ¹ | Milliseconds | 10000 |
 | `stats-interval` | Seconds between `nvdsevi-stats` bus messages; 0 disables | Seconds | 0 |
 | `stats` | Counters since start (read only) | GstStructure | |
 
@@ -461,7 +467,7 @@ and holds inference on from then. If that is not wanted, use
 
 On a street camera where only the near stretch of road is left to analyse,
 people at the far end of the street kept the source active by default (13%
-of inference saved); with `exclusion-as-exit=1` they did not (57% saved),
+of inference saved); with `exclusion-as-exit=1` they did not (67% saved),
 and no object crossing the near stretch was missed in either case.
 
 ![The same street camera with exclusion-as-exit off and on](docs/images/street_exclusion_as_exit.gif)
@@ -673,8 +679,8 @@ detector, DeepStream 9.1:
 | Run | Inference saved | Events with a moving object not inferred |
 |---|---|---|
 | defaults | 0% | 0 of 30 |
-| `operate-on-class-ids=0;1;2` | 41.7% (67%, 41%, 18% per camera) | 0 of 30 |
-| same, with everything but the road excluded | 69.6% (84%, 67%, 58% per camera) | 2 of 30, both in the excluded area |
+| `operate-on-class-ids=0;1;2` | 40.4% (67%, 39%, 15% per camera) | 0 of 30 |
+| same, with everything but the road excluded | 71.3% (84%, 72%, 58% per camera) | 2 of 30, both in the excluded area |
 
 With defaults nothing was saved because the detector reported road signs in
 almost every frame. The events are those of a reference run with every frame
@@ -684,6 +690,10 @@ detection (0.8 s) were not inferred. The events the gate did not infer in
 that run were detections below 0.5 confidence at fixed positions of an empty
 scene. This is one camera and one detector; it is not a general accuracy
 claim.
+
+The tracking and latency figures below were measured with version 0.3.0,
+before the background model stopped learning under strongly changed cells;
+they have not been repeated since.
 
 Tracking on the same footage (cut to 27,000 frames per camera), comparing
 `nvinfer ! nvtracker` with `nvdsevigate ! nvinfer ! nvdseviungate !
@@ -744,8 +754,10 @@ number of streams have not been measured yet.
 - The object that keeps a camera awake must be one the detector reports. An
   object the detector misses and that does not move is only looked for at
   each heartbeat.
-- A parked object is slowly absorbed by the background model. When it leaves,
-  the camera wakes on the change as for any other.
+- An object that stays still for four background time constants (40 s by
+  default) is absorbed by the background model. That does not put the camera
+  to sleep while the detector sees the object. When it leaves, the camera
+  wakes on the change as for any other.
 - Rain, snow, insects on the lens and moving vegetation keep a camera active.
   That is safe but saves nothing for that camera.
 - A lighting change that affects the whole fleet (dusk, IR cut) wakes every

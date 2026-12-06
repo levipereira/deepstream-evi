@@ -74,6 +74,7 @@ main ()
     p = s.prepare (cfg, t);
     CHECK (p.alpha_q16 == (uint32_t) (dt * 65536 / cfg.background_tau_ms));
     CHECK (!p.learn_all);
+    CHECK (p.dt_ms == dt && p.absorb_ms == 4 * cfg.background_tau_ms);
     d = s.update (cfg, &still);
     CHECK (d.infer && d.reason == Reason::HOLD);
   }

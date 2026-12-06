@@ -43,8 +43,13 @@ constexpr uint32_t kFrameReset = 1u << 0;
 /** Frame flag: changed cells learn the background at the full rate. */
 constexpr uint32_t kFrameLearnAll = 1u << 1;
 
-/** Changed cells learn the background 2^kForegroundShift times slower. */
-constexpr uint32_t kForegroundShift = 2;
+/** A changed cell whose difference is within this many thresholds is a weak
+ * change (a shadow creeping, light drifting): it keeps learning, slowly. A
+ * stronger change is an object: the cell does not learn at all. */
+constexpr uint32_t kStrongChangeFactor = 2;
+
+/** Weakly changed cells learn 2^kWeakChangeShift times slower. */
+constexpr uint32_t kWeakChangeShift = 2;
 
 /** Result flag: the background model was (re)initialised by this frame. */
 constexpr uint32_t kResultReset = 1u << 0;
@@ -78,6 +83,12 @@ struct FrameInput
   uint32_t slot = 0;
   /** Background learning rate for this frame, Q16 in [0, 65536]. */
   uint32_t alpha_q16 = 0;
+  /** Time since the previous frame of the slot, in milliseconds. */
+  uint32_t dt_ms = 33;
+  /** A cell that stays strongly changed for this long is absorbed into the
+   * background. Until then its background is left untouched, so that an
+   * object passing through leaves no trace in the model. */
+  uint32_t absorb_ms = 40000;
   /** kFrame* flags. */
   uint32_t flags = 0;
   /** A cell changes when |diff| > max(noise_factor * noise, threshold). */

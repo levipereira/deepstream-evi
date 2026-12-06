@@ -36,6 +36,8 @@ struct Slot
   bool valid = false;
   std::vector<uint32_t> bg;
   std::vector<uint32_t> noise;
+  /* Time each cell has been changed without a break, in milliseconds. */
+  std::vector<uint32_t> age;
   std::vector<uint8_t> mask[2];
   std::vector<uint8_t> zone;
 };
@@ -91,6 +93,7 @@ private:
     s.cell = cell;
     s.bg.assign (n, 0);
     s.noise.assign (n, 0);
+    s.age.assign (n, 0);
     s.mask[0].assign (n, 0);
     s.mask[1].assign (n, 0);
     s.zone.assign (n, 1);
@@ -151,6 +154,7 @@ private:
       for (uint32_t i = 0; i < ncells; i++) {
         s.bg[i] = cur[i];
         s.noise[i] = 0;
+        s.age[i] = 0;
         mcur[i] = 0;
       }
       s.valid = true;
@@ -190,11 +194,27 @@ private:
       uint8_t raw = ad > thr ? 1 : 0;
       mcur[i] = raw;
 
-      uint32_t alpha = (raw && !(in.flags & kFrameLearnAll)) ?
-          (in.alpha_q16 >> kForegroundShift) : in.alpha_q16;
-      int64_t bg = (int64_t) s.bg[i] + (((int64_t) d * alpha) >> 16);
-      bg = std::max ((int64_t) 0, std::min ((int64_t) 0xFFFFFF, bg));
-      s.bg[i] = (uint32_t) bg;
+      const bool strong = raw && ad > kStrongChangeFactor * thr;
+      if (strong && !(in.flags & kFrameLearnAll)) {
+        /* A strongly changed cell does not learn: whatever passes through
+         * leaves the background as it was. If the change stays, the cell is
+         * absorbed. */
+        uint64_t age = (uint64_t) s.age[i] + in.dt_ms;
+        if (age >= in.absorb_ms) {
+          s.bg[i] = cur[i];
+          age = 0;
+        }
+        s.age[i] = (uint32_t) std::min (age, (uint64_t) 0xFFFFFFFFu);
+      } else {
+        /* Unchanged cells follow the scene; weakly changed ones too, slowly,
+         * so that gradual changes do not pile up. */
+        const uint32_t alpha = (raw && !(in.flags & kFrameLearnAll)) ?
+            (in.alpha_q16 >> kWeakChangeShift) : in.alpha_q16;
+        int64_t bg = (int64_t) s.bg[i] + (((int64_t) d * alpha) >> 16);
+        bg = std::max ((int64_t) 0, std::min ((int64_t) 0xFFFFFF, bg));
+        s.bg[i] = (uint32_t) bg;
+        s.age[i] = 0;
+      }
       if (!raw) {
         int64_t nz = (int64_t) s.noise[i] +
             ((((int64_t) ad - (int64_t) s.noise[i]) * in.alpha_q16) >> 16);

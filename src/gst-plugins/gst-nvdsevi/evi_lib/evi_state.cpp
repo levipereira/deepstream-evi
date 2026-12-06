@@ -25,6 +25,10 @@
 
 namespace evi {
 
+/* A cell that stays changed is absorbed into the background after this many
+ * background time constants. */
+static const uint64_t kAbsorbFactor = 4;
+
 /* A timestamp jump larger than this restarts the warm-up. */
 static const uint64_t kMaxGapMs = 5000;
 
@@ -87,6 +91,9 @@ SourceState::prepare (const StateConfig & cfg, uint64_t t_ms)
   tau = std::max<uint64_t> (tau, 1);
   p.alpha_q16 = (uint32_t) std::min<uint64_t> (dt * 65536 / tau, 65536);
   p.learn_all = m_state == State::WARMUP;
+  p.dt_ms = (uint32_t) dt;
+  p.absorb_ms = (uint32_t) std::min<uint64_t> (
+      kAbsorbFactor * cfg.background_tau_ms, 0xFFFFFFFFu);
   return p;
 }
 

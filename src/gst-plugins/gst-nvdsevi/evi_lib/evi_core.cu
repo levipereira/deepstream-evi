@@ -54,6 +54,8 @@ struct DevFrame
   uint32_t parity;
   uint32_t noise_factor;
   uint32_t threshold;
+  uint32_t dt_ms;
+  uint32_t absorb_ms;
 };
 
 struct DevParams
@@ -104,7 +106,8 @@ evi_reduce_kernel (const DevFrame * frames, uint16_t * means, DevParams p)
 
 __global__ void
 evi_decide_kernel (const DevFrame * frames, const uint16_t * means,
-    uint32_t * bg_all, uint32_t * noise_all, uint8_t * mask_all,
+    uint32_t * bg_all, uint32_t * noise_all, uint32_t * age_all,
+    uint8_t * mask_all,
     const uint8_t * zone_all, FrameResult * results, uint32_t first,
     DevParams p)
 {
@@ -121,6 +124,7 @@ evi_decide_kernel (const DevFrame * frames, const uint16_t * means,
   const uint16_t *cur = means + (size_t) fi * p.max_cells;
   uint32_t *bg = bg_all + (size_t) f.slot * p.max_cells;
   uint32_t *noise = noise_all + (size_t) f.slot * p.max_cells;
+  uint32_t *age = age_all + (size_t) f.slot * p.max_cells;
   uint8_t *mcur = mask_all + ((size_t) f.slot * 2 + f.parity) * p.max_cells;
   const uint8_t *mprev =
       mask_all + ((size_t) f.slot * 2 + (f.parity ^ 1u)) * p.max_cells;
@@ -151,6 +155,7 @@ evi_decide_kernel (const DevFrame * frames, const uint16_t * means,
     for (uint32_t i = tid; i < ncells; i += blockDim.x) {
       bg[i] = (uint32_t) cur[i] << 12;
       noise[i] = 0;
+      age[i] = 0;
       mcur[i] = 0;
     }
     __syncthreads ();
@@ -210,14 +215,30 @@ evi_decide_kernel (const DevFrame * frames, const uint16_t * means,
     const uint8_t raw = ad > thr ? 1 : 0;
     mcur[i] = raw;
 
-    const uint32_t alpha = (raw && !(f.flags & kFrameLearnAll)) ?
-        (f.alpha_q16 >> kForegroundShift) : f.alpha_q16;
-    long long nb = (long long) b + (((long long) d * alpha) >> 16);
-    if (nb < 0)
-      nb = 0;
-    if (nb > 0xFFFFFF)
-      nb = 0xFFFFFF;
-    bg[i] = (uint32_t) nb;
+    const bool strong = raw && ad > kStrongChangeFactor * thr;
+    if (strong && !(f.flags & kFrameLearnAll)) {
+      /* A strongly changed cell does not learn: whatever passes through
+       * leaves the background as it was. If the change stays, the cell is
+       * absorbed. */
+      unsigned long long a_ms = (unsigned long long) age[i] + f.dt_ms;
+      if (a_ms >= f.absorb_ms) {
+        bg[i] = (uint32_t) cur[i] << 12;
+        a_ms = 0;
+      }
+      age[i] = (uint32_t) (a_ms > 0xFFFFFFFFull ? 0xFFFFFFFFull : a_ms);
+    } else {
+      /* Unchanged cells follow the scene; weakly changed ones too, slowly,
+       * so that gradual changes do not pile up. */
+      const uint32_t alpha = (raw && !(f.flags & kFrameLearnAll)) ?
+          (f.alpha_q16 >> kWeakChangeShift) : f.alpha_q16;
+      long long nb = (long long) b + (((long long) d * alpha) >> 16);
+      if (nb < 0)
+        nb = 0;
+      if (nb > 0xFFFFFF)
+        nb = 0xFFFFFF;
+      bg[i] = (uint32_t) nb;
+      age[i] = 0;
+    }
     if (!raw) {
       long long nn = (long long) nz +
           ((((long long) ad - (long long) nz) * f.alpha_q16) >> 16);
@@ -309,6 +330,7 @@ public:
     cudaFree (m_means);
     cudaFree (m_bg);
     cudaFree (m_noise);
+    cudaFree (m_age);
     cudaFree (m_mask);
     cudaFree (m_zone);
     cudaFree (m_dframes);
@@ -333,6 +355,8 @@ public:
             "cudaMalloc") ||
         !check (cudaMalloc (&m_bg, cells * sizeof (uint32_t)), "cudaMalloc") ||
         !check (cudaMalloc (&m_noise, cells * sizeof (uint32_t)),
+            "cudaMalloc") ||
+        !check (cudaMalloc (&m_age, cells * sizeof (uint32_t)),
             "cudaMalloc") ||
         !check (cudaMalloc (&m_mask, cells * 2), "cudaMalloc") ||
         !check (cudaMalloc (&m_zone, cells), "cudaMalloc") ||
@@ -404,6 +428,8 @@ public:
         d.flags = in.flags;
         d.noise_factor = in.noise_factor;
         d.threshold = in.threshold;
+        d.dt_ms = in.dt_ms;
+        d.absorb_ms = in.absorb_ms;
         if (s.gw != d.gw || s.gh != d.gh) {
           if (s.gw != 0 && !check (cudaMemsetAsync (
                       m_zone + (size_t) in.slot * m_cfg.max_cells, 1,
@@ -438,7 +464,7 @@ public:
         if (m_wave[f] == w)
           count++;
       evi_decide_kernel <<< count, kThreads, 0, m_stream >>> (m_dframes,
-          m_means, m_bg, m_noise, m_mask, m_zone, m_dresults, first, p);
+          m_means, m_bg, m_noise, m_age, m_mask, m_zone, m_dresults, first, p);
       first += count;
     }
     if (!check (cudaGetLastError (), "kernel launch"))
@@ -504,6 +530,7 @@ private:
   uint16_t *m_means = nullptr;
   uint32_t *m_bg = nullptr;
   uint32_t *m_noise = nullptr;
+  uint32_t *m_age = nullptr;
   uint8_t *m_mask = nullptr;
   uint8_t *m_zone = nullptr;
   DevFrame *m_dframes = nullptr;

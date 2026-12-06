@@ -267,6 +267,56 @@ test_behaviour (uint32_t row_step)
     CHECK (o[0].changed_cells >= 300 && o[1].changed_cells == 0);
   }
 
+  /* An object that stays over the same cells for a while and then leaves
+   * must leave no trace: the background under it was not touched. */
+  {
+    Camera a (640, 480, 0, 0, 11);
+    std::vector<FrameResult> o;
+    for (int i = 0; i < 20; i++) {
+      a.render (1, 0, 0, 0, 0);
+      run_both (*ref, *gpu, { a.input (false, 6, fast) },
+          { a.input (true, 6, fast) }, o);
+    }
+    CHECK (o[0].changed_cells == 0);
+    for (int i = 0; i < 150; i++) {   /* 5 s standing in the same place */
+      a.render (1, 0, 200, 150, 120);
+      run_both (*ref, *gpu, { a.input (false, 6, slow) },
+          { a.input (true, 6, slow) }, o);
+    }
+    CHECK (o[0].changed_cells >= 40);
+    for (int i = 0; i < 3; i++) {
+      a.render (1, 0, 0, 0, 0);
+      run_both (*ref, *gpu, { a.input (false, 6, slow) },
+          { a.input (true, 6, slow) }, o);
+    }
+    CHECK (o[0].changed_cells == 0 && o[0].raw_cells == 0);
+  }
+
+  /* An object that stays longer than absorb_ms becomes background; taking it
+   * away is then a change, absorbed in turn. */
+  {
+    Camera a (640, 480, 0, 0, 12);
+    std::vector<FrameResult> o;
+    auto feed = [&] (int frames, int size) {
+      for (int i = 0; i < frames; i++) {
+        a.render (1, 0, 200, 150, size);
+        FrameInput h = a.input (false, 7, slow), d = a.input (true, 7, slow);
+        h.absorb_ms = d.absorb_ms = 1000;
+        run_both (*ref, *gpu, { h }, { d }, o);
+      }
+    };
+    feed (20, 0);
+    CHECK (o[0].changed_cells == 0);
+    feed (25, 120);                   /* 0.8 s: still a change */
+    CHECK (o[0].changed_cells >= 40);
+    feed (10, 120);                   /* past 1 s: absorbed */
+    CHECK (o[0].changed_cells == 0 && o[0].raw_cells == 0);
+    feed (5, 0);                      /* removed: a change again */
+    CHECK (o[0].changed_cells >= 40);
+    feed (35, 0);                     /* and absorbed after 1 s */
+    CHECK (o[0].changed_cells == 0 && o[0].raw_cells == 0);
+  }
+
   /* Invalid input is rejected. */
   FrameInput bad = cams[0].input (true, cfg.max_sources, slow);
   FrameResult r;

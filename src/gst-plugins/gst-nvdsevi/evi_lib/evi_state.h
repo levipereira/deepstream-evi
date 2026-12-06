@@ -86,6 +86,10 @@ struct Prepare
   bool reset;
   /** Changed cells learn at the full rate (kFrameLearnAll). */
   bool learn_all;
+  /** Time since the previous frame of the source, in milliseconds. */
+  uint32_t dt_ms;
+  /** Time after which a cell that stays changed is absorbed. */
+  uint32_t absorb_ms;
 };
 
 struct Decision

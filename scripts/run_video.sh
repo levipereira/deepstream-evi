@@ -62,6 +62,7 @@ fi
 N=$#
 OUT="${OUT:-$REPO/out/$(date +%Y%m%d_%H%M%S)}"
 mkdir -p "$OUT"
+: > "$OUT/summary.txt"
 
 if [ -z "$INFER_CONFIG" ]; then
   export EVI_TEST_BATCH=$(( N > 4 ? N : 4 ))

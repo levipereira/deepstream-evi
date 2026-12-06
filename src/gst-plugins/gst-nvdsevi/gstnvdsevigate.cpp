@@ -300,8 +300,8 @@ gst_nvdsevigate_class_init (GstNvDsEviGateClass * klass)
 
   g_object_class_install_property (gobject_class, PROP_BACKGROUND_TAU_MS,
       g_param_spec_uint ("background-tau-ms", "Background time constant",
-          "Time constant in milliseconds of the background model. Changed "
-          "cells adapt 4 times slower", 1, G_MAXUINT,
+          "Time constant in milliseconds of the background model. A cell "
+          "that stays changed for 4 times this long is absorbed into it", 1, G_MAXUINT,
           DEFAULT_BACKGROUND_TAU_MS, rw_playing));
 
   g_object_class_install_property (gobject_class, PROP_STATS_INTERVAL,
@@ -1218,6 +1218,8 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
         in.height = params->planeParams.height[0];
         in.slot = source;
         in.alpha_q16 = p.alpha_q16;
+        in.dt_ms = p.dt_ms;
+        in.absorb_ms = p.absorb_ms;
         in.flags = (p.reset ? evi::kFrameReset : 0) |
             (p.learn_all ? evi::kFrameLearnAll : 0);
         in.threshold = threshold;

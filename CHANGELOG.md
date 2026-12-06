@@ -12,6 +12,18 @@ properties, configuration keys and metadata may change between minor versions.
 
 ## [Unreleased]
 
+### Fixed
+- A source could keep reporting change for tens of seconds after an object
+  had left. The background model learned slowly under an object, and the
+  trace it left took as long to fade. A strongly changed cell now does not
+  learn at all, and is absorbed only if the change stays for four background
+  time constants; weakly changed cells still follow the scene slowly. On the
+  recordings used so far the share of inference saved went from 57% to 67%
+  (street) and from 27% to 41% (hall), stayed at 40% (highway), and no event
+  of the reference runs was missed.
+- `scripts/run_video.sh` appended to `summary.txt` when run twice into the
+  same directory.
+
 ## [0.3.0] - 2026-12-05
 
 First public release. Experimental: see "Project status" in the README.
