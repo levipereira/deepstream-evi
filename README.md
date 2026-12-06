@@ -23,11 +23,12 @@ changes.
 
 ![The same camera without and with Adaptive EVI](docs/images/street_with_and_without_evi.gif)
 
-*The same 40 seconds of a street camera, twice. Left: a normal pipeline, every
-frame goes to the detector. Right: with Adaptive EVI, the detector only runs
-when something enters the outlined area. In this clip 148 of 480 frames were
-inferred, 69% fewer; over the whole 4.5-minute recording, 67% fewer. No object
-that crossed the outlined area was missed. Clip played at 2×.*
+*The same corridor camera, twice. Left: a normal pipeline, every frame goes to
+the detector. Right: with Adaptive EVI, the detector stops while the corridor
+is empty and runs again from the frame where people appear. 302 of 768 frames
+were inferred, 61% fewer, and every frame with a person in it was inferred.
+The footage is synthetic (AI-generated), with its empty beginning and end
+looped to make it 32 seconds long; clip played at 2×.*
 
 In a fleet where a large share of the cameras is idle most of the time
 (parking lots at night, corridors, perimeters), that idle share is GPU capacity
