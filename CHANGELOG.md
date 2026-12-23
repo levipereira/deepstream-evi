@@ -12,6 +12,8 @@ properties, configuration keys and metadata may change between minor versions.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
 ### Fixed
 - A source could keep reporting change for tens of seconds after an object
   had left. The background model learned slowly under an object, and the
@@ -23,6 +25,12 @@ properties, configuration keys and metadata may change between minor versions.
   of the reference runs was missed.
 - `scripts/run_video.sh` appended to `summary.txt` when run twice into the
   same directory.
+
+### Changed
+- The animation at the top of the README shows a corridor camera without and
+  with the plugin (synthetic footage, stated in its caption).
+- Tracking and latency were measured again with the new background model;
+  the README has the figures, including frame latency from decoder to sink.
 
 ## [0.3.0] - 2026-12-05
 
@@ -71,5 +79,6 @@ First public release. Experimental: see "Project status" in the README.
 - With `exclusion-as-exit`, `bInferDone` is set on frames that were not
   inferred; `NvDsEviMeta.infer` tells whether the detector ran.
 
-[Unreleased]: https://github.com/levipereira/deepstream-evi/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/levipereira/deepstream-evi/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/levipereira/deepstream-evi/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/levipereira/deepstream-evi/releases/tag/v0.3.0

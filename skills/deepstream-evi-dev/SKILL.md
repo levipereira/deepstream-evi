@@ -8,7 +8,7 @@ metadata:
   languages: [cpp, cuda, make]
   domain: video-analytics
 service: deepstream
-version: 0.3.0
+version: 0.3.1
 reviewed: 2026-12-05
 license: Apache-2.0
 ---

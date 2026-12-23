@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 # Adaptive EVI — Efficient Video Inference for DeepStream
 
 [![Status: experimental](https://img.shields.io/badge/status-experimental-orange)](#project-status)
-[![Version](https://img.shields.io/badge/version-0.3.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.1-blue)](CHANGELOG.md)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![Checks](https://github.com/levipereira/deepstream-evi/actions/workflows/checks.yml/badge.svg)](https://github.com/levipereira/deepstream-evi/actions/workflows/checks.yml)
 
@@ -692,10 +692,6 @@ that run were detections below 0.5 confidence at fixed positions of an empty
 scene. This is one camera and one detector; it is not a general accuracy
 claim.
 
-The tracking and latency figures below were measured with version 0.3.0,
-before the background model stopped learning under strongly changed cells;
-they have not been repeated since.
-
 Tracking on the same footage (cut to 27,000 frames per camera), comparing
 `nvinfer ! nvtracker` with `nvdsevigate ! nvinfer ! nvdseviungate !
 nvtracker`, presence restricted to classes 0, 1 and 2, sample tracker
@@ -703,38 +699,53 @@ configurations (`tests/evi_tracker_compare`):
 
 | Tracker | Inference saved | Reference tracks with a moving object | Missed | Split over several IDs | Tracker output on frames not inferred |
 |---|---|---|---|---|---|
-| IOU | 42.1% | 11 | 0 | 0 | 0 |
-| NvSORT | 41.9% | 8 | 0 | 0 | 0 |
-| NvDCF | 42.2% | 18 | 0 | 0 | 0 |
+| IOU | 40.7% | 11 | 0 | 0 | 0 |
+| NvSORT | 40.7% | 8 | 0 | 0 | 0 |
+| NvDCF | 40.9% | 18 | 0 | 0 | 0 |
 
 Every frame of those tracks was reproduced in the gated run. The traffic is
 light, so this shows that nothing broke on this footage, not how dense scenes
 behave.
 
 On a street camera with everything but the near stretch of road excluded
-(3,304 frames, 10 to 12 reference tracks crossing that stretch, depending on
-the tracker), every frame of those tracks inside the stretch was reproduced
-with a single ID, with and without `exclusion-as-exit`, for IOU, NvSORT and
-NvDCF, and the tracker output nothing on the frames that were not inferred.
+(3,304 frames), counting the reference tracks that cross that stretch and
+only the part of each track inside it:
+
+| Tracker | Configuration | Inference saved | Tracks | Missed | Split over several IDs | Frames reproduced | Tracker output on frames not inferred |
+|---|---|---|---|---|---|---|---|
+| IOU | default | 12.9% | 11 | 0 | 0 | 750 of 750 | 0 |
+| IOU | `exclusion-as-exit` | 66.8% | 11 | 0 | 0 | 750 of 750 | 0 |
+| NvSORT | default | 12.9% | 12 | 0 | 0 | 679 of 679 | 0 |
+| NvSORT | `exclusion-as-exit` | 66.8% | 12 | 0 | 0 | 679 of 679 | 0 |
+| NvDCF | default | 12.9% | 10 | 0 | 0 | 751 of 751 | 0 |
+| NvDCF | `exclusion-as-exit` | 66.9% | 10 | 0 | 0 | 751 of 751 | 0 |
 
 Latency, from the DeepStream component latency metadata
 (`tests/evi_latency`), three 720p cameras per batch, NvDCF tracker, in
-milliseconds per batch:
+milliseconds per batch, one run of each configuration:
 
 | | Mean | p50 | p95 | p99 |
 |---|---|---|---|---|
-| `nvdsevigate`, real time | 0.24 | 0.21 | 0.45 | 0.79 |
-| `nvdsevigate`, pipeline saturated | 0.24 to 0.34 | 0.16 to 0.26 | 0.68 | 1.16 |
-| `nvdseviungate` | 0.003 to 0.010 | | 0.02 | 0.04 |
+| `nvdsevigate`, real time | 0.26 | 0.21 | 0.59 | 0.99 |
+| `nvdsevigate`, pipeline saturated | 0.29 | 0.18 | 0.76 | 1.22 |
+| `nvdseviungate`, real time | 0.009 | 0.007 | 0.020 | 0.024 |
+| `nvdseviungate`, pipeline saturated | 0.004 | 0.003 | 0.006 | 0.013 |
 
 | Mean time in `nvinfer` per batch | No EVI | EVI, `mode=0` | EVI, `mode=1` |
 |---|---|---|---|
-| Real time | 3.91 | 3.82 | 2.68 |
-| Pipeline saturated | 5.61 | 5.03 | 2.82 |
+| Real time | 3.95 | 3.94 | 2.79 |
+| Pipeline saturated | 6.14 | 5.48 | 3.08 |
 
-With the pipeline saturated (files played as fast as possible), the mean
-latency of a frame from decoder to sink went from 35.3 ms without the
-elements to 23.6 ms with gating, in one run of each. GPU load and the maximum
+| Mean latency of a frame, decoder to sink | No EVI | EVI, `mode=0` | EVI, `mode=1` |
+|---|---|---|---|
+| Real time | 367.3 | 367.0 | 367.2 |
+| Pipeline saturated | 38.3 | 38.3 | 26.0 |
+
+In real time the frame latency is set by the sink waiting for the clock, so
+it does not change: the elements add about a quarter of a millisecond per
+batch, and gating takes about a millisecond off `nvinfer`. With the pipeline
+saturated (files played as fast as possible) the detector is the bottleneck,
+and gating shortens the frame latency by a third. GPU load and the maximum
 number of streams have not been measured yet.
 
 ## Limitations

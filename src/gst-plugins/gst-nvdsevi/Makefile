@@ -24,7 +24,7 @@ CXX:= g++
 NVCC:= /usr/local/cuda-$(CUDA_VER)/bin/nvcc
 TARGET_DEVICE = $(shell gcc -dumpmachine | cut -f1 -d -)
 
-EVI_VERSION:=0.3.0
+EVI_VERSION:=0.3.1
 
 # DeepStream install to build against. The default follows the
 # /opt/nvidia/deepstream/deepstream symlink of the installed SDK.
