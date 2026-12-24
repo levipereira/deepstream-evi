@@ -1036,6 +1036,7 @@ make CUDA_VER=13.2 check            # CUDA kernels vs host reference, and state 
 make CUDA_VER=13.2 check-health     # camera health decisions only; no GPU
 make CUDA_VER=13.2 check-config     # configuration file parser, key file vs YAML; no GPU
 make CUDA_VER=13.2 check-pipeline   # metadata on every frame, configuration file
+make CUDA_VER=13.2 check-health-pipeline  # nvdsevihealth on synthetic sources
 make CUDA_VER=13.2 check-gating     # real gating with the sample detector
 make CUDA_VER=13.2 bench            # detector timing
 ```
@@ -1058,6 +1059,10 @@ same settings give the same configuration, or the same error.
 synthetic pictures through the host reference: each problem with its times,
 each detector off, and scenes that must not be reported (still with sensor
 noise, moving object, changes of light, fog, night with a lit window).
+`check-health-pipeline` does it with the element: the patterns of
+`videotestsrc`, scripted cameras, sources that stop and come back, pause, a
+blocked pipeline, configuration files, and the decisions of the gate with and
+without it. It takes about three minutes, some of it in real time.
 
 `check-gating` runs `nvdsevigate ! nvinfer ! nvdseviungate` with the
 DeepStream sample detector and verifies that every frame of every source

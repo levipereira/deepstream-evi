@@ -71,7 +71,7 @@ properties, configuration keys and metadata may change between minor versions.
   Each detector can be turned off and tuned per element and per source, in a
   configuration file of its own (`configs/config_nvdsevihealth.{txt,yml}`).
   It has run on synthetic pictures only, not on real cameras.
-- `make check-health`: test of the camera health decisions, without a GPU.
+- `make check-health` (no GPU) and `make check-health-pipeline`.
 
 ### Changed
 - The configuration file parser logs in the debug category `nvdsevi-config`

@@ -25,6 +25,9 @@ check-health:
 check-pipeline: all
 	$(MAKE) -C tests check-pipeline
 
+check-health-pipeline: all
+	$(MAKE) -C tests check-health-pipeline
+
 check-gating: all
 	$(MAKE) -C tests check-gating
 
@@ -36,4 +39,4 @@ clean:
 	$(MAKE) -C tests clean
 
 .PHONY: all install check check-config check-health check-pipeline \
-  check-gating bench clean
+  check-health-pipeline check-gating bench clean

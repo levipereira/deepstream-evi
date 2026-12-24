@@ -100,6 +100,17 @@ test_evi_pipeline: test_evi_pipeline.cpp ../includes/nvds_evi_meta.h
 check-pipeline: test_evi_pipeline
 	GST_PLUGIN_PATH=$(PLUGIN_DIR) ./test_evi_pipeline
 
+# Camera health test: needs DeepStream and the built plugin.
+test_evi_health_pipeline: test_evi_health_pipeline.cpp \
+    ../includes/nvds_evi_meta.h ../includes/gst-nvdsevimessage.h
+	$(CXX) -o $@ -std=c++17 -O2 -Wall -Werror -I../includes -I$(NVDS_INC_DIR) \
+	  $(shell pkg-config --cflags gstreamer-1.0) test_evi_health_pipeline.cpp \
+	  $(shell pkg-config --libs gstreamer-1.0) \
+	  -L$(NVDS_ROOT)/lib -lnvdsgst_helper -lnvdsgst_meta -lnvds_meta -Wl,-rpath,$(NVDS_ROOT)/lib
+
+check-health-pipeline: test_evi_health_pipeline
+	GST_PLUGIN_PATH=$(PLUGIN_DIR) ./test_evi_health_pipeline
+
 # Gating test: needs DeepStream, the built plugin and the sample detector.
 test_evi_gating: test_evi_gating.cpp ../includes/nvds_evi_meta.h
 	$(CXX) -o $@ -std=c++17 -O2 -Wall -Werror -I../includes -I$(NVDS_INC_DIR) \
@@ -139,7 +150,7 @@ evi_capacity: evi_capacity.cpp ../includes/nvds_evi_meta.h
 
 clean:
 	rm -f $(TESTS) test_evi_config test_evi_pipeline test_evi_gating \
-	  evi_tracker_compare evi_latency evi_capacity *.o
+	  test_evi_health_pipeline evi_tracker_compare evi_latency evi_capacity *.o
 
 .PHONY: all check check-config check-health check-pipeline \
-  check-gating bench clean
+  check-health-pipeline check-gating bench clean

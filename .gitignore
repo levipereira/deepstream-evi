@@ -7,6 +7,7 @@ tests/test_evi_config
 tests/test_evi_pipeline
 tests/test_evi_health_state
 tests/test_evi_health_core
+tests/test_evi_health_pipeline
 tests/media*/
 tests/test_evi_gating
 out/
