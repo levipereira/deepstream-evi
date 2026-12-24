@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 ################################################################################
 
-# Unit tests of the Adaptive EVI detector and state machine. They need CUDA
-# and a GPU, but neither GStreamer nor DeepStream.
+# Unit tests of the Adaptive EVI detector, health statistics and state
+# machines. They need CUDA and a GPU, but neither GStreamer nor DeepStream.
 
 CUDA_VER?=
 ifeq ($(CUDA_VER),)
@@ -21,12 +21,17 @@ NVCC_FLAGS:= -std=c++17 -O2 -I$(LIB_DIR)
 LIBS:= -L/usr/local/cuda-$(CUDA_VER)/lib64 -lcudart \
   -Wl,-rpath,/usr/local/cuda-$(CUDA_VER)/lib64
 
-TESTS:= test_evi_state test_evi_core
+TESTS:= test_evi_state test_evi_core test_evi_health_state \
+  test_evi_health_core
 
 all: $(TESTS)
 
 evi_core_cuda.o: $(LIB_DIR)/evi_core.cu $(LIB_DIR)/evi_core.h \
     $(LIB_DIR)/evi_cell.h
+	$(NVCC) -c -o $@ $(NVCC_FLAGS) --compiler-options '-fPIC' $<
+
+evi_health_core_cuda.o: $(LIB_DIR)/evi_health_core.cu $(LIB_DIR)/evi_core.h \
+    $(LIB_DIR)/evi_health_core.h $(LIB_DIR)/evi_cell.h
 	$(NVCC) -c -o $@ $(NVCC_FLAGS) --compiler-options '-fPIC' $<
 
 test_evi_state: test_evi_state.cpp $(LIB_DIR)/evi_state.cpp $(LIB_DIR)/evi_state.h
@@ -36,12 +41,33 @@ test_evi_core: test_evi_core.cpp $(LIB_DIR)/evi_core_ref.cpp evi_core_cuda.o
 	$(CXX) -o $@ $(CXXFLAGS) test_evi_core.cpp $(LIB_DIR)/evi_core_ref.cpp \
 	  evi_core_cuda.o $(LIBS)
 
+HEALTH_SRCS:= $(LIB_DIR)/evi_health_state.cpp $(LIB_DIR)/evi_health_ref.cpp
+HEALTH_HDRS:= $(LIB_DIR)/evi_health_state.h $(LIB_DIR)/evi_health_core.h \
+  $(LIB_DIR)/evi_core.h
+
+# Needs neither CUDA nor a GPU.
+test_evi_health_state: test_evi_health_state.cpp $(HEALTH_SRCS) $(HEALTH_HDRS)
+	$(CXX) -o $@ -std=c++17 -O2 -Wall -Werror -I$(LIB_DIR) \
+	  test_evi_health_state.cpp $(HEALTH_SRCS)
+
+test_evi_health_core: test_evi_health_core.cpp $(LIB_DIR)/evi_health_ref.cpp \
+    evi_health_core_cuda.o
+	$(CXX) -o $@ $(CXXFLAGS) test_evi_health_core.cpp \
+	  $(LIB_DIR)/evi_health_ref.cpp evi_health_core_cuda.o $(LIBS)
+
 check: $(TESTS)
 	./test_evi_state
 	./test_evi_core
+	./test_evi_health_state
+	./test_evi_health_core
 
-bench: test_evi_core
+# Camera health decisions only: no GPU.
+check-health: test_evi_health_state
+	./test_evi_health_state
+
+bench: test_evi_core test_evi_health_core
 	./test_evi_core --bench
+	./test_evi_health_core --bench
 
 # Configuration file test: needs GStreamer and yaml-cpp, but no GPU.
 CONFIG_DIR:= ../src/gst-plugins/gst-nvdsevi
@@ -115,4 +141,5 @@ clean:
 	rm -f $(TESTS) test_evi_config test_evi_pipeline test_evi_gating \
 	  evi_tracker_compare evi_latency evi_capacity *.o
 
-.PHONY: all check check-config check-pipeline check-gating bench clean
+.PHONY: all check check-config check-health check-pipeline \
+  check-gating bench clean

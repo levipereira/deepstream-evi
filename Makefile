@@ -19,6 +19,9 @@ check:
 check-config:
 	$(MAKE) -C tests check-config
 
+check-health:
+	$(MAKE) -C tests check-health
+
 check-pipeline: all
 	$(MAKE) -C tests check-pipeline
 
@@ -32,4 +35,5 @@ clean:
 	$(MAKE) -C $(PLUGIN_DIR) clean
 	$(MAKE) -C tests clean
 
-.PHONY: all install check check-config check-pipeline check-gating bench clean
+.PHONY: all install check check-config check-health check-pipeline \
+  check-gating bench clean
