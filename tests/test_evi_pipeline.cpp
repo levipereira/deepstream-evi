@@ -30,6 +30,7 @@
 #include <initializer_list>
 
 #include "gstnvdsmeta.h"
+#include "gst-nvevent.h"
 #include "nvds_evi_meta.h"
 
 #define NUM_FRAMES 600
@@ -314,6 +315,10 @@ main (int argc, char **argv)
             /* The way an upstream element (a source bin handling a REST
              * call) would ask for it: a custom event travelling downstream. */
             GstPad *sinkpad = gst_element_get_static_pad (r->gate, "sink");
+            /* The source is reset first, as a camera that reconnects: the
+             * excluded areas must go all the same, though the element has
+             * not seen a frame of the source since. */
+            gst_pad_send_event (sinkpad, gst_nvevent_new_stream_reset (0));
             gst_pad_send_event (sinkpad, gst_event_new_custom (
                     GST_EVENT_CUSTOM_DOWNSTREAM,
                     gst_structure_new ("nvdsevi-reload-config", "config-file",

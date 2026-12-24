@@ -100,6 +100,10 @@ struct _GstNvDsEviGate
   evi::CoreConfig *core_config;
   /* Grid (width << 32 | height) the zone map of a source was built for. */
   std::unordered_map<guint, guint64> *zone_grid;
+  /** Sources whose cell map in the detector is not the whole frame, with
+   * the grid it was set for. Unlike zone_grid it outlives a reset of the
+   * source and a reload, as the map in the detector does. */
+  std::unordered_map<guint, guint64> *zone_core;
   std::vector<guint8> *zone_scratch;
   /* Cell map of each source that has excluded areas, as built for
    * zone_grid. */

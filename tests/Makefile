@@ -55,7 +55,7 @@ test_evi_pipeline: test_evi_pipeline.cpp ../includes/nvds_evi_meta.h
 	$(CXX) -o $@ -std=c++17 -O2 -Wall -Werror -I../includes -I$(NVDS_INC_DIR) \
 	  $(shell pkg-config --cflags gstreamer-1.0) test_evi_pipeline.cpp \
 	  $(shell pkg-config --libs gstreamer-1.0) \
-	  -L$(NVDS_ROOT)/lib -lnvdsgst_meta -lnvds_meta -Wl,-rpath,$(NVDS_ROOT)/lib
+	  -L$(NVDS_ROOT)/lib -lnvdsgst_helper -lnvdsgst_meta -lnvds_meta -Wl,-rpath,$(NVDS_ROOT)/lib
 
 check-pipeline: test_evi_pipeline
 	GST_PLUGIN_PATH=$(PLUGIN_DIR) ./test_evi_pipeline

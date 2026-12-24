@@ -12,6 +12,14 @@ properties, configuration keys and metadata may change between minor versions.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-25
+
+### Fixed
+- Excluded areas removed from the configuration file could stay in force
+  after a reload, when the source had been reset (a camera that reconnected)
+  or removed and no frame of it had arrived since: part of the picture was
+  then not watched for changes although the file said the whole frame.
+
 ### Added
 - `tests/evi_capacity` and `scripts/measure_gpu_load.sh`: GPU load and the
   number of streams a pipeline sustains, with and without the EVI elements.
@@ -84,6 +92,7 @@ First public release. Experimental: see "Project status" in the README.
 - With `exclusion-as-exit`, `bInferDone` is set on frames that were not
   inferred; `NvDsEviMeta.infer` tells whether the detector ran.
 
-[Unreleased]: https://github.com/levipereira/deepstream-evi/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/levipereira/deepstream-evi/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/levipereira/deepstream-evi/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/levipereira/deepstream-evi/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/levipereira/deepstream-evi/releases/tag/v0.3.0

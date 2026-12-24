@@ -390,6 +390,7 @@ gst_nvdsevigate_init (GstNvDsEviGate * self)
   self->config = new GstNvDsEviConfig ();
   self->core_config = new evi::CoreConfig ();
   self->zone_grid = new std::unordered_map<guint, guint64> ();
+  self->zone_core = new std::unordered_map<guint, guint64> ();
   self->zone_scratch = new std::vector<guint8> ();
   self->zone_maps = new std::unordered_map<guint, GstNvDsEviPresenceZones> ();
   self->presence_published = new std::unordered_map<guint, gboolean> ();
@@ -413,6 +414,7 @@ gst_nvdsevigate_finalize (GObject * object)
   delete self->config;
   delete self->core_config;
   delete self->zone_grid;
+  delete self->zone_core;
   delete self->zone_scratch;
   delete self->zone_maps;
   delete self->presence_published;
@@ -659,6 +661,7 @@ gst_nvdsevigate_start (GstBaseTransform * btrans)
 
   self->sources->clear ();
   self->zone_grid->clear ();
+  self->zone_core->clear ();
   self->zone_maps->clear ();
   self->presence_published->clear ();
   *self->link = std::make_shared<GstNvDsEviLink> ();
@@ -687,6 +690,7 @@ gst_nvdsevigate_stop (GstBaseTransform * btrans)
   self->running = FALSE;
   g_mutex_unlock (&self->lock);
   self->core->reset ();
+  self->zone_core->clear ();
   self->sources->clear ();
   self->link->reset ();
   return TRUE;
@@ -865,6 +869,7 @@ gst_nvdsevigate_update_zones (GstNvDsEviGate * self, guint source,
     return FALSE;
   }
   (*self->zone_grid)[source] = key;
+  (*self->zone_core)[source] = key;
   {
     GstNvDsEviPresenceZones & zones = (*self->zone_maps)[source];
     zones.cell = cell;
@@ -1018,17 +1023,25 @@ gst_nvdsevigate_reload_config (GstNvDsEviGate * self)
   if (ok) {
     g_mutex_lock (&self->lock);
     /* Sources that lose their excluded areas go back to the whole frame; the
-     * others are rasterised again on their next frame. */
-    for (const auto & z : *self->zone_grid) {
-      auto it = config.sources.find (z.first);
+     * others are rasterised again on their next frame. The map of a source
+     * stays in the detector when the source is reset or removed and over a
+     * reload, so this goes by zone_core, not by the sources seen since. */
+    for (auto z = self->zone_core->begin (); z != self->zone_core->end ();) {
+      auto it = config.sources.find (z->first);
       if (it == config.sources.end () || it->second.excludes.empty ()) {
-        const guint gw = (guint) (z.second >> 32);
-        const guint gh = (guint) (z.second & 0xFFFFFFFFu);
+        const guint gw = (guint) (z->second >> 32);
+        const guint gh = (guint) (z->second & 0xFFFFFFFFu);
         std::fill (self->zone_scratch->begin (),
             self->zone_scratch->begin () + (size_t) gw * gh, 1);
-        (*self->core)->set_zone_map (z.first, self->zone_scratch->data (), gw,
-            gh);
+        if ((*self->core)->set_zone_map (z->first, self->zone_scratch->data (),
+                gw, gh)) {
+          z = self->zone_core->erase (z);
+          continue;
+        }
+        GST_WARNING_OBJECT (self, "failed to remove the excluded areas of "
+            "source %u (%s)", z->first, (*self->core)->error ().c_str ());
       }
+      ++z;
     }
     self->zone_grid->clear ();
     self->zone_maps->clear ();
