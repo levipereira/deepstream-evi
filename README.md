@@ -554,7 +554,9 @@ and keys the key file way: `[source-0]` is `source-0:` in YAML.
 An unknown group or key, a value out of range or an unreadable file stops the
 element from starting, with the reason in the error message. In YAML, so do a
 file that is not valid YAML, a group or key given twice, a key without a
-value, a YAML list or map as a value and a second document in the file.
+value, a YAML list or map as a value and a second document in the file. A
+key file does not refuse a group or key given twice: the groups are merged and
+the last value of a key is used.
 
 ### Excluded areas
 

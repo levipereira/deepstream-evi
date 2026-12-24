@@ -65,25 +65,55 @@ struct SourceKey
 {
   const gchar *name;
   guint bit;
-  gboolean is_double;
 };
 
 static const SourceKey source_keys[] = {
-  { "threshold", NVDSEVI_SET_THRESHOLD, FALSE },
-  { "noise-factor", NVDSEVI_SET_NOISE_FACTOR, FALSE },
-  { "min-cells", NVDSEVI_SET_MIN_CELLS, FALSE },
-  { "global-change-ratio", NVDSEVI_SET_GLOBAL_CHANGE_RATIO, TRUE },
-  { "warmup-ms", NVDSEVI_SET_WARMUP_MS, FALSE },
-  { "hold-ms", NVDSEVI_SET_HOLD_MS, FALSE },
-  { "heartbeat-ms", NVDSEVI_SET_HEARTBEAT_MS, FALSE },
-  { "heartbeat-min-ms", NVDSEVI_SET_HEARTBEAT_MIN_MS, FALSE },
-  { "heartbeat-max-ms", NVDSEVI_SET_HEARTBEAT_MAX_MS, FALSE },
-  { "background-tau-ms", NVDSEVI_SET_BACKGROUND_TAU_MS, FALSE },
-  { "object-hold-ms", NVDSEVI_SET_OBJECT_HOLD_MS, FALSE },
-  { "feedback-timeout-ms", NVDSEVI_SET_FEEDBACK_TIMEOUT_MS, FALSE },
-  { "static-object-interval", NVDSEVI_SET_STATIC_OBJECT_INTERVAL, FALSE },
-  { "static-object-delay-ms", NVDSEVI_SET_STATIC_OBJECT_DELAY_MS, FALSE }
+  { "threshold", NVDSEVI_SET_THRESHOLD },
+  { "noise-factor", NVDSEVI_SET_NOISE_FACTOR },
+  { "min-cells", NVDSEVI_SET_MIN_CELLS },
+  { "global-change-ratio", NVDSEVI_SET_GLOBAL_CHANGE_RATIO },
+  { "warmup-ms", NVDSEVI_SET_WARMUP_MS },
+  { "hold-ms", NVDSEVI_SET_HOLD_MS },
+  { "heartbeat-ms", NVDSEVI_SET_HEARTBEAT_MS },
+  { "heartbeat-min-ms", NVDSEVI_SET_HEARTBEAT_MIN_MS },
+  { "heartbeat-max-ms", NVDSEVI_SET_HEARTBEAT_MAX_MS },
+  { "background-tau-ms", NVDSEVI_SET_BACKGROUND_TAU_MS },
+  { "object-hold-ms", NVDSEVI_SET_OBJECT_HOLD_MS },
+  { "feedback-timeout-ms", NVDSEVI_SET_FEEDBACK_TIMEOUT_MS },
+  { "static-object-interval", NVDSEVI_SET_STATIC_OBJECT_INTERVAL },
+  { "static-object-delay-ms", NVDSEVI_SET_STATIC_OBJECT_DELAY_MS }
 };
+
+/* Reads a number and checks it against the range of the element property of
+ * the same name, an unsigned integer or a double. */
+static gboolean
+parse_number (GstElement * element, GKeyFile * key_file, const gchar * group,
+    const gchar * key, GParamSpec * pspec, gdouble * value)
+{
+  GError *error = NULL;
+  gdouble minimum, maximum;
+
+  if (G_IS_PARAM_SPEC_DOUBLE (pspec)) {
+    *value = g_key_file_get_double (key_file, group, key, &error);
+    minimum = G_PARAM_SPEC_DOUBLE (pspec)->minimum;
+    maximum = G_PARAM_SPEC_DOUBLE (pspec)->maximum;
+  } else {
+    *value = (gdouble) g_key_file_get_int64 (key_file, group, key, &error);
+    minimum = G_PARAM_SPEC_UINT (pspec)->minimum;
+    maximum = G_PARAM_SPEC_UINT (pspec)->maximum;
+  }
+  if (error) {
+    PARSE_ERROR (element, "[%s] %s: %s", group, key, error->message);
+    g_error_free (error);
+    return FALSE;
+  }
+  /* Written so that NaN is out of range. */
+  if (!(*value >= minimum && *value <= maximum)) {
+    PARSE_ERROR (element, "[%s] %s is out of range", group, key);
+    return FALSE;
+  }
+  return TRUE;
+}
 
 /* Validates a [source-N] value against the range of the element property
  * of the same name and stores it. */
@@ -91,40 +121,12 @@ static gboolean
 parse_source_value (GstElement * element, GKeyFile * key_file,
     const gchar * group, const SourceKey & key, GstNvDsEviSourceConfig * src)
 {
-  GError *error = NULL;
-  GParamSpec *pspec =
-      g_object_class_find_property (G_OBJECT_GET_CLASS (element), key.name);
   gdouble value;
 
-  if (key.is_double) {
-    value = g_key_file_get_double (key_file, group, key.name, &error);
-  } else {
-    gint64 v = g_key_file_get_int64 (key_file, group, key.name, &error);
-    if (!error && (v < 0 || v > G_MAXUINT)) {
-      PARSE_ERROR (element, "[%s] %s is out of range", group, key.name);
-      return FALSE;
-    }
-    value = (gdouble) v;
-  }
-  if (error) {
-    PARSE_ERROR (element, "[%s] %s: %s", group, key.name, error->message);
-    g_error_free (error);
+  if (!parse_number (element, key_file, group, key.name,
+          g_object_class_find_property (G_OBJECT_GET_CLASS (element),
+              key.name), &value))
     return FALSE;
-  }
-
-  if (key.is_double) {
-    GParamSpecDouble *p = G_PARAM_SPEC_DOUBLE (pspec);
-    if (value < p->minimum || value > p->maximum) {
-      PARSE_ERROR (element, "[%s] %s is out of range", group, key.name);
-      return FALSE;
-    }
-  } else {
-    GParamSpecUInt *p = G_PARAM_SPEC_UINT (pspec);
-    if (value < p->minimum || value > p->maximum) {
-      PARSE_ERROR (element, "[%s] %s is out of range", group, key.name);
-      return FALSE;
-    }
-  }
 
   switch (key.bit) {
     case NVDSEVI_SET_THRESHOLD:
@@ -260,13 +262,31 @@ parse_property_group (GstElement * element, GKeyFile * key_file,
         NULL);
     GValue value = G_VALUE_INIT;
     g_value_init (&value, G_PARAM_SPEC_VALUE_TYPE (pspec));
-    gboolean ok = gst_value_deserialize (&value, g_strstrip (str)) &&
-        !g_param_value_validate (pspec, &value);
-    g_free (str);
-    if (!ok) {
-      PARSE_ERROR (element, "[property] %s has an invalid value", *key);
-      g_value_unset (&value);
-      goto done;
+    g_strstrip (str);
+    if (G_IS_PARAM_SPEC_UINT (pspec) || G_IS_PARAM_SPEC_DOUBLE (pspec)) {
+      /* gst_value_deserialize() reads an empty value as 0 and wraps a number
+       * that does not fit. */
+      gdouble number;
+      g_key_file_set_value (key_file, CONFIG_GROUP_PROPERTY, *key, str);
+      g_free (str);
+      if (!parse_number (element, key_file, CONFIG_GROUP_PROPERTY, *key, pspec,
+              &number)) {
+        g_value_unset (&value);
+        goto done;
+      }
+      if (G_IS_PARAM_SPEC_UINT (pspec))
+        g_value_set_uint (&value, (guint) number);
+      else
+        g_value_set_double (&value, number);
+    } else {
+      const gboolean ok = gst_value_deserialize (&value, str) &&
+          !g_param_value_validate (pspec, &value);
+      g_free (str);
+      if (!ok) {
+        PARSE_ERROR (element, "[property] %s has an invalid value", *key);
+        g_value_unset (&value);
+        goto done;
+      }
     }
     if (g_object_get_data (G_OBJECT (element), RUNTIME_KEY) &&
         !(pspec->flags & GST_PARAM_MUTABLE_PLAYING)) {

@@ -68,6 +68,13 @@ properties, configuration keys and metadata may change between minor versions.
   was not inferred. The two were the same until `static-object-interval`.
 
 ### Fixed
+- A wrong number in the `[property]` group of the configuration file could be
+  accepted with another meaning: an empty `heartbeat-ms=` was read as 0, which
+  disables the heartbeat, and a negative or too large number wrapped around.
+  They are now refused, with the checks of the `[source-N]` groups. Numbers in
+  `[property]` are decimal, as in `[source-N]`: hexadecimal is refused and
+  `010` is 10, not 8.
+- `global-change-ratio=nan` was accepted in the configuration file.
 - With a `tee` before `nvdsevigate`, hiding frames rearranged a batch that
   another branch was also reading. The gate now leaves a buffer that is in
   use elsewhere untouched: its frames are all inferred, the new counter

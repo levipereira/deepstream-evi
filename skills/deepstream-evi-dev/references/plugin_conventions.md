@@ -104,8 +104,9 @@ two SPDX lines. `scripts/header.txt` holds the C/C++/CUDA header.
   them; the reader does, since an exception must not leave the parser and
   bring the application down.
 - `[property]` is mandatory; its keys are element properties, set through
-  `g_object_set_property` after `gst_value_deserialize` and
-  `g_param_value_validate`, so ranges come from the property definition.
+  `g_object_set_property`. Ranges come from the property definition. Numbers
+  of both groups go through `parse_number`, never `gst_value_deserialize`,
+  which reads an empty value as 0 and wraps a number that does not fit.
 - `[source-N]` groups hold per-source overrides; N is the mux pad index.
 - `exclude-<label>=x;y;x;y;...` polygons, scaled from `config-width` x
   `config-height` to the frame, with the point format of `nvdsanalytics`.

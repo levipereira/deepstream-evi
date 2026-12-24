@@ -317,6 +317,33 @@ main (int argc, char **argv)
         yaml.ok ? "ok" : yaml.reason.c_str ());
   }
 
+  /* Every file of the repository, but the broken ones, is accepted. */
+  for (const std::string dir : { "../configs", "../configs/demo", "configs" }) {
+    GDir *d = g_dir_open (dir.c_str (), 0, NULL);
+    const gchar *name;
+    guint files = 0;
+
+    CHECK (d);
+    while (d && (name = g_dir_read_name (d))) {
+      const std::string path = dir + "/" + name;
+      if (g_file_test (path.c_str (), G_FILE_TEST_IS_DIR))
+        continue;
+      const bool broken = std::strstr (name, "_bad_") ||
+          std::strstr (name, "_malformed");
+      const Result r = parse (path.c_str ());
+      if (r.ok == broken) {
+        std::printf ("FAIL: %s: ok=%d %s\n", path.c_str (), r.ok,
+            r.reason.c_str ());
+        g_fail++;
+      }
+      files++;
+    }
+    CHECK (files > 0);
+    std::printf ("%s: %u files checked\n", dir.c_str (), files);
+    if (d)
+      g_dir_close (d);
+  }
+
   /* The sample file, value by value: both formats could be wrong alike. */
   {
     const Result r = parse ("../configs/config_nvdsevi.yml");
@@ -366,7 +393,24 @@ main (int argc, char **argv)
     { false, "[property]\n[source-1a]\n", "property:\nsource-1a:\n" },
     { false, "[property]\nno-such-key=1\n", "property:\n  no-such-key: 1\n" },
     { false, "[property]\nname=x\n", "property:\n  name: x\n" },
-    { false, "[property]\nmode=-1\n", "property:\n  mode: -1\n" },
+    { true, "[property]\nhold-ms=4294967295\n",
+      "property:\n  hold-ms: 4294967295\n" },
+    { false, "[property]\nhold-ms=-1\n", "property:\n  hold-ms: -1\n" },
+    { false, "[property]\nhold-ms=4294967296\n",
+      "property:\n  hold-ms: 4294967296\n" },
+    { false, "[property]\nhold-ms=99999999999999999999\n",
+      "property:\n  hold-ms: 99999999999999999999\n" },
+    { false, "[property]\nhold-ms=1.5\n", "property:\n  hold-ms: 1.5\n" },
+    { false, "[property]\nhold-ms=0x10\n", "property:\n  hold-ms: 0x10\n" },
+    { false, "[property]\nthreshold=256\n",
+      "property:\n  threshold: 256\n" },
+    { false, "[property]\nglobal-change-ratio=1.5\n",
+      "property:\n  global-change-ratio: 1.5\n" },
+    { false, "[property]\nglobal-change-ratio=-0.1\n",
+      "property:\n  global-change-ratio: -0.1\n" },
+    { false, "[property]\nglobal-change-ratio=nan\n",
+      "property:\n  global-change-ratio: nan\n" },
+    { false, "[property]\nenable=2\n", "property:\n  enable: 2\n" },
     { false, "[property]\nhold-ms=soon\n", "property:\n  hold-ms: soon\n" },
     { false, "[property]\nconfig-width=0\n", "property:\n  config-width: 0\n" },
     { false, "[property]\nconfig-width=640\n",
@@ -381,6 +425,8 @@ main (int argc, char **argv)
       "property:\nsource-0:\n  threshold: 1.5\n" },
     { false, "[property]\n[source-0]\nhold-ms=99999999999\n",
       "property:\nsource-0:\n  hold-ms: 99999999999\n" },
+    { false, "[property]\n[source-0]\nglobal-change-ratio=nan\n",
+      "property:\nsource-0:\n  global-change-ratio: nan\n" },
     { false, "[property]\n[source-0]\nglobal-change-ratio=1.5\n",
       "property:\nsource-0:\n  global-change-ratio: 1.5\n" },
     { false, "[property]\n[source-0]\nexclude-a=1;2;3;4\n",
@@ -407,6 +453,37 @@ main (int argc, char **argv)
     /* Reloaded while playing: the same outcome, as a warning. */
     CHECK (same (parse_text (p.ini, ".txt", TRUE),
             parse_text (p.yaml, ".yaml", TRUE)));
+  }
+
+  /* An empty value is refused in both formats, with their own message. */
+  for (const char *key : { "hold-ms", "global-change-ratio", "enable" }) {
+    for (const char *group : { "property", "source-0" }) {
+      for (const bool runtime : { false, true }) {
+        const std::string ini = std::string ("[property]\n[") + group + "]\n" +
+            key + "=\n";
+        const std::string yaml = (g_strcmp0 (group, "property") ?
+            std::string ("property:\n") : std::string ()) + group + ":\n  " +
+            key + ":\n";
+
+        CHECK (!parse_text (ini, ".txt", runtime).ok);
+        CHECK (!parse_text (yaml, ".yml", runtime).ok);
+      }
+    }
+  }
+
+  /* Numbers are decimal, and blanks around them do not matter. */
+  CHECK (parse_text ("[property]\nhold-ms= 010 \n", ".txt").value (
+          "hold-ms") == 10);
+  CHECK (parse_text ("property:\n  hold-ms:  010 \n", ".yml").value (
+          "hold-ms") == 10);
+
+  /* A key file merges what is given twice; YAML refuses it (below). */
+  {
+    const Result r = parse_text ("[property]\nhold-ms=7\nhold-ms=8\n"
+        "[source-0]\nhold-ms=1\n[source-0]\nwarmup-ms=2\n", ".txt");
+    CHECK (r.ok && r.value ("hold-ms") == 8);
+    CHECK (r.config.sources.at (0).set ==
+        (NVDSEVI_SET_HOLD_MS | NVDSEVI_SET_WARMUP_MS));
   }
 
   /* Mistakes only a YAML file can have. */
