@@ -1062,7 +1062,7 @@ noise, moving object, changes of light, fog, night with a lit window).
 `check-health-pipeline` does it with the element: the patterns of
 `videotestsrc`, scripted cameras, sources that stop and come back, pause, a
 blocked pipeline, configuration files, and the decisions of the gate with and
-without it. It takes about three minutes, some of it in real time.
+without it. About a minute of it runs in real time.
 
 `check-gating` runs `nvdsevigate ! nvinfer ! nvdseviungate` with the
 DeepStream sample detector and verifies that every frame of every source

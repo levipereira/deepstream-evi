@@ -1,6 +1,6 @@
 ---
 name: deepstream-evi-dev
-description: Development of the Adaptive EVI (Efficient Video Inference) DeepStream plugin in C++/CUDA. Use when changing the nvdsevigate element, its CUDA change detector, the state machine, NvDsEviMeta, the Makefiles or the tests in the deepstream-evi repository, or when writing a DeepStream GStreamer plugin in the same style.
+description: Development of the Adaptive EVI (Efficient Video Inference) DeepStream plugin in C++/CUDA. Use when changing the nvdsevigate or nvdsevihealth element, their CUDA kernels, the state machines, NvDsEviMeta, the Makefiles or the tests in the deepstream-evi repository, or when writing a DeepStream GStreamer plugin in the same style.
 owner: Levi Pereira
 metadata:
   author: "Levi Pereira"
@@ -36,6 +36,8 @@ nvstreammux → nvdsevigate → nvinfer → nvdseviungate → nvtracker → ...
 
 The gate hides the frames that need no inference by compacting the batch;
 the ungate element restores it and reports the detections back.
+`nvdsevihealth` is independent of both: it reports camera problems and may sit
+anywhere on the batched link but between the pair.
 
 | Piece | File | Depends on |
 |---|---|---|
@@ -44,6 +46,11 @@ the ungate element restores it and reports the detections back.
 | State machine | `evi_lib/evi_state.{h,cpp}` | nothing |
 | Gate element | `gstnvdsevigate.{h,cpp}` | GStreamer, DeepStream |
 | Ungate element | `gstnvdseviungate.{h,cpp}` | GStreamer, DeepStream |
+| Health statistics, CUDA and host reference | `evi_lib/evi_health_core.{h,cu}`, `evi_health_ref.cpp` | CUDA only / nothing |
+| Health decisions, no-signal watch | `evi_lib/evi_health_state.{h,cpp}` | nothing |
+| Health element | `gstnvdsevihealth.{h,cpp}` | GStreamer, DeepStream |
+| Mean of a cell, shared by both kernels | `evi_lib/evi_cell.h` | CUDA only |
+| Which surfaces can be analysed | `gstnvdsevi_surface.{h,cpp}` | DeepStream |
 | Link query, batch compaction and restore | `gstnvdsevi_link.{h,cpp}` | GStreamer, DeepStream |
 | Configuration file parser, excluded areas | `nvdsevi_property_parser.{h,cpp}` | GStreamer |
 | Reader of configuration files in YAML | `nvdsevi_property_yaml_parser.{h,cpp}` | GLib, yaml-cpp |
@@ -116,26 +123,42 @@ tested with CUDA alone.
     object in an area that is not analysed, new cells published) returns the
     source to every frame. Do not relax a condition without a run with
     trackers.
-13. **Every source file starts with the SPDX header** (`Copyright (c) 2026
+13. **`nvdsevihealth` only reports.** It never touches the batch, and nothing
+    in the gate reads its metadata. What it cannot judge is not a problem: a
+    false alarm every night teaches people to ignore the real one. A new
+    detector needs a time property (0 turns it off), a per-source key, a bit
+    of `NvDsEviHealthProblem` (4 and 5 are reserved for a moved camera and
+    blur), and a scene in `tests/test_evi_health_state.cpp` in which it must
+    stay quiet.
+14. **The wall clock has one use: a pipeline in which no source delivers.** A
+    source without frames is timed by the timestamps of the others
+    (`SignalWatch`). The watchdog thread adds wall clock time only when no
+    buffer arrives, and never while the pipeline is paused, after the end of
+    the stream, or while the last buffer is still downstream.
+15. **Every source file starts with the SPDX header** (`Copyright (c) 2026
     Levi Pereira`, `Apache-2.0`).
 
 ## Workflow
 
 1. Change `evi_lib` first and extend `tests/test_evi_core.cpp` or
-   `tests/test_evi_state.cpp` with a case that fails before the change.
+   `tests/test_evi_state.cpp` (`test_evi_health_core.cpp`,
+   `test_evi_health_state.cpp`) with a case that fails before the change.
 2. Build and test inside a DeepStream container:
 
    ```bash
    scripts/docker_run.sh make CUDA_VER=13.2
    scripts/docker_run.sh make CUDA_VER=13.2 check
    scripts/docker_run.sh make CUDA_VER=13.2 check-config
+   scripts/docker_run.sh make CUDA_VER=13.2 check-health
    scripts/docker_run.sh bash -c 'GST_REGISTRY=/tmp/reg.bin make CUDA_VER=13.2 check-pipeline'
+   scripts/docker_run.sh bash -c 'GST_REGISTRY=/tmp/reg.bin make CUDA_VER=13.2 check-health-pipeline'
    scripts/docker_run.sh bash -c 'GST_REGISTRY=/tmp/reg.bin make CUDA_VER=13.2 check-gating'
    scripts/docker_run.sh make CUDA_VER=13.2 bench
    ```
 
-3. Repeat `make`, `check`, `check-config`, `check-pipeline` and
-   `check-gating MEDIA=media-9.0` in the 9.0 image (`DS_IMAGE=nvcr.io/nvidia/deepstream:9.0-triton-multiarch`,
+   `check-config` and `check-health` need no GPU.
+3. Repeat `make`, `check`, `check-config`, `check-pipeline`,
+   `check-health-pipeline` and `check-gating MEDIA=media-9.0` in the 9.0 image (`DS_IMAGE=nvcr.io/nvidia/deepstream:9.0-triton-multiarch`,
    `CUDA_VER=13.1`). TensorRT engines are tied to the release, hence the
    separate media directory.
 4. Run `scripts/run_scenarios.sh` inside the container and compare the
@@ -167,6 +190,7 @@ tested with CUDA alone.
 |---|---|
 | `No such element or plugin 'nvdsevigate'` | `GST_PLUGIN_PATH` not set, or the `.so` has an unresolved symbol: run `gst-inspect-1.0` on the file |
 | `GST_DEBUG=nvdsevigate:6` prints nothing | debug category not initialised in `class_init` |
+| messages of the configuration file parser are missing | they are in the category `nvdsevi-config`, not in that of the element |
 | every frame `FAILSAFE` | frames are RGBA, 10-bit, in system memory or on another GPU than `gpu-id` |
 | CUDA and reference results differ | a change was made in only one of them, or a kernel reads state another thread of the block writes without `__syncthreads()` |
 | a busy scene loops on `GLOBAL_CHANGE` | the global-change rule must require a jump from a calm frame, not a high level |

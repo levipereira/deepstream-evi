@@ -23,7 +23,9 @@ git config core.hooksPath .githooks
 scripts/docker_run.sh make CUDA_VER=13.2
 scripts/docker_run.sh make CUDA_VER=13.2 check
 scripts/docker_run.sh make CUDA_VER=13.2 check-config
+scripts/docker_run.sh make CUDA_VER=13.2 check-health
 scripts/docker_run.sh bash -c 'GST_REGISTRY=/tmp/reg.bin make CUDA_VER=13.2 check-pipeline'
+scripts/docker_run.sh bash -c 'GST_REGISTRY=/tmp/reg.bin make CUDA_VER=13.2 check-health-pipeline'
 scripts/docker_run.sh bash -c 'GST_REGISTRY=/tmp/reg.bin make CUDA_VER=13.2 check-gating'
 scripts/check_repo.sh
 ```

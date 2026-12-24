@@ -100,6 +100,9 @@ two SPDX lines. `scripts/header.txt` holds the C/C++/CUDA header.
   text into a `GKeyFile`, and the same code validates and stores both
   formats. Add a key in `nvdsevi_property_parser.cpp` only, and never read a
   value with a YAML type.
+- `nvdsevigate` and `nvdsevihealth` have a file each. The parser is a template
+  on the type of the `[source-N]` settings; each type has its table of keys
+  and its `store_number` and `store_switch`.
 - `yaml-cpp` reports errors with exceptions. The SDK parsers do not catch
   them; the reader does, since an exception must not leave the parser and
   bring the application down.

@@ -27,6 +27,12 @@ way.
 - Stream lifecycle events sent downstream by the mux: `GST_NVEVENT_PAD_ADDED`,
   `PAD_DELETED`, `STREAM_EOS`, `STREAM_RESET` (`gst-nvevent.h`), each carrying
   the source id.
+- `nvurisrcbin` and the source bin of `deepstream-app` reset their source each
+  time they try to connect again (`reset_source_pipeline`,
+  `gstdsnvurisrcbin.cpp` around line 1913 and
+  `deepstream_source_bin.c`), and `STREAM_RESET` goes downstream whether or not
+  a frame follows. It must not count as the source being back. *(read, not
+  run)*
 - The timestamps of `nvds_latency_meta.h` are `gettimeofday()` in
   milliseconds, as a double (`nvds_get_current_system_timestamp` in
   `gstnvdsmeta_latency_measurement.c`, not in a public header), and exist only

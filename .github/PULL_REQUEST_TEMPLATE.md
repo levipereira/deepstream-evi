@@ -3,7 +3,9 @@
 **How it was tested**
 - [ ] `make check` (detector and state machine)
 - [ ] `make check-config` (configuration file, no GPU)
+- [ ] `make check-health` (camera health decisions, no GPU)
 - [ ] `make check-pipeline`
+- [ ] `make check-health-pipeline`
 - [ ] `make check-gating`
 - DeepStream versions it was run on:
 
