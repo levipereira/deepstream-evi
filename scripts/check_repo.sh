@@ -14,7 +14,7 @@ while IFS= read -r f; do
     echo "missing SPDX header: $f"
     fail=1
   fi
-done < <(git ls-files | grep -E '\.(cpp|h|cu|sh|py)$|(^|/)Makefile$|^configs/.*\.txt$|^tests/configs/.*\.txt$' |
+done < <(git ls-files | grep -E '\.(cpp|h|cu|sh|py)$|(^|/)Makefile$|^(tests/)?configs/.*\.(txt|ya?ml)$' |
   grep -v '^scripts/header.txt$')
 
 while IFS= read -r f; do

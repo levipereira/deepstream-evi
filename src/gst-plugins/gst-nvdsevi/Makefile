@@ -41,7 +41,8 @@ else
 endif
 
 SRCS:= gstnvdsevi.cpp gstnvdsevigate.cpp gstnvdseviungate.cpp \
-  gstnvdsevi_link.cpp nvdsevi_property_parser.cpp evi_lib/evi_state.cpp
+  gstnvdsevi_link.cpp nvdsevi_property_parser.cpp \
+  nvdsevi_property_yaml_parser.cpp evi_lib/evi_state.cpp
 CU_SRCS:= evi_lib/evi_core.cu
 INCS:= $(wildcard *.h) $(wildcard evi_lib/*.h) ../../../includes/nvds_evi_meta.h
 LIB:= libnvdsgst_evi.so
@@ -69,7 +70,7 @@ NVCC_CFLAGS:= -std=c++17 -O2 -I evi_lib $(NVCC_ARCH)
 LIBS:= -shared -Wl,-no-undefined \
   -L/usr/local/cuda-$(CUDA_VER)/lib64/ -lcudart \
   -L$(LIB_INSTALL_DIR) -lnvdsgst_helper -lnvdsgst_meta -lnvds_meta \
-  -lnvbufsurface \
+  -lnvbufsurface -lyaml-cpp \
   -Wl,-rpath,$(LIB_INSTALL_DIR)
 LIBS+= $(shell pkg-config --libs $(PKGS))
 

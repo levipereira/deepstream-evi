@@ -46,6 +46,7 @@ the ungate element restores it and reports the detections back.
 | Ungate element | `gstnvdseviungate.{h,cpp}` | GStreamer, DeepStream |
 | Link query, batch compaction and restore | `gstnvdsevi_link.{h,cpp}` | GStreamer, DeepStream |
 | Configuration file parser, excluded areas | `nvdsevi_property_parser.{h,cpp}` | GStreamer |
+| Reader of configuration files in YAML | `nvdsevi_property_yaml_parser.{h,cpp}` | GLib, yaml-cpp |
 | Public metadata | `includes/nvds_evi_meta.h` | `nvdsmeta.h` |
 
 `evi_lib` must stay free of GStreamer and DeepStream headers so it can be
@@ -128,8 +129,8 @@ tested with CUDA alone.
    scripts/docker_run.sh make CUDA_VER=13.2 bench
    ```
 
-3. Repeat `make`, `check`, `check-pipeline` and `check-gating MEDIA=media-9.0`
-   in the 9.0 image (`DS_IMAGE=nvcr.io/nvidia/deepstream:9.0-triton-multiarch`,
+3. Repeat `make`, `check`, `check-pipeline` and
+   `check-gating MEDIA=media-9.0` in the 9.0 image (`DS_IMAGE=nvcr.io/nvidia/deepstream:9.0-triton-multiarch`,
    `CUDA_VER=13.1`). TensorRT engines are tied to the release, hence the
    separate media directory.
 4. Run `scripts/run_scenarios.sh` inside the container and compare the

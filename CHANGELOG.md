@@ -54,6 +54,10 @@ properties, configuration keys and metadata may change between minor versions.
   output on the skipped frames; IOU and NvDCF predict them. The skipped
   frames have the new reason `NVDS_EVI_REASON_STATIC_OBJECT` and are counted
   as `frames-static-object`.
+- Configuration files in YAML. A `config-file` ending in `.yml` or `.yaml` is
+  read as YAML, with the groups, keys, checks and runtime reload of the key
+  file; `configs/config_nvdsevi.yml` is the sample. The plugin now links
+  yaml-cpp, which the DeepStream containers have.
 
 ### Changed
 - `NvDsEviMeta` is version 3: `heartbeat_ms` and `event` were added at the

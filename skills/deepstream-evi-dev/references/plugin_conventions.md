@@ -61,7 +61,8 @@ two SPDX lines. `scripts/header.txt` holds the C/C++/CUDA header.
 - Headers: `$(NVDS_ROOT)/includes` on 9.2, `$(NVDS_ROOT)/sources/includes` on
   9.0 and 9.1. The Makefile probes for `nvdsmeta.h`.
 - `pkg-config` packages: `gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0`.
-- Link: `-lnvdsgst_helper -lnvdsgst_meta -lnvds_meta -lnvbufsurface`, plus
+- Link: `-lnvdsgst_helper -lnvdsgst_meta -lnvds_meta -lnvbufsurface
+  -lyaml-cpp`, plus
   `-Wl,-no-undefined` so a missing symbol fails at build time, not at load.
 - `install` is `cp -rv $(LIB) $(GST_INSTALL_DIR)`.
 - No CMake: the SDK does not use it for GStreamer plugins.
@@ -93,6 +94,15 @@ two SPDX lines. `scripts/header.txt` holds the C/C++/CUDA header.
 ## Configuration file
 
 - Key file with `;` as list separator, parsed with `GKeyFile` in `start()`.
+- A file ending in `.yml` or `.yaml` is YAML, as in `nvinfer` and
+  `nvdsanalytics`. The SDK plugins repeat the whole parser for YAML; here
+  `nvdsevi_load_yaml_config_file` only copies the groups, keys and values as
+  text into a `GKeyFile`, and the same code validates and stores both
+  formats. Add a key in `nvdsevi_property_parser.cpp` only, and never read a
+  value with a YAML type.
+- `yaml-cpp` reports errors with exceptions. The SDK parsers do not catch
+  them; the reader does, since an exception must not leave the parser and
+  bring the application down.
 - `[property]` is mandatory; its keys are element properties, set through
   `g_object_set_property` after `gst_value_deserialize` and
   `g_param_value_validate`, so ranges come from the property definition.

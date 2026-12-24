@@ -73,7 +73,8 @@ struct GstNvDsEviConfig
 };
 
 /**
- * Parses an Adaptive EVI configuration file.
+ * Parses an Adaptive EVI configuration file: YAML if its name ends in .yml or
+ * .yaml, a key file otherwise. Both have the same groups and keys.
  *
  * Keys of the [property] group other than config-width and config-height are
  * element properties and are applied to @a element. [source-N] groups are

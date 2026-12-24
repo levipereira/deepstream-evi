@@ -212,7 +212,8 @@ gst_nvdsevigate_class_init (GstNvDsEviGateClass * klass)
 
   g_object_class_install_property (gobject_class, PROP_CONFIG_FILE,
       g_param_spec_string ("config-file", "Configuration file",
-          "Path of a configuration file. Its [property] group sets element "
+          "Path of a configuration file: YAML if it ends in .yml or .yaml, "
+          "a key file otherwise. Its [property] group sets element "
           "properties and overrides the ones set on the element; [source-N] "
           "groups override them for the source with pad index N and list the "
           "areas of its picture to ignore. Setting it while playing reloads "

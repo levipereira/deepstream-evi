@@ -270,6 +270,8 @@ Settings are element-wide by default and can be overridden per source in a
 - DeepStream SDK 9.0, 9.1 or 9.2, x86_64 with an NVIDIA dGPU
 - CUDA toolkit of the DeepStream release (13.1 for 9.0, 13.2 for 9.1 and 9.2)
 - GStreamer 1.0 development packages
+- yaml-cpp development package (`libyaml-cpp-dev`), already in the DeepStream
+  containers
 
 Built and tested in `nvcr.io/nvidia/deepstream:9.0-triton-multiarch`,
 `nvcr.io/nvidia/deepstream:9.1-triton-multiarch` and
@@ -466,8 +468,17 @@ count of the batch).
 
 ## Configuration file
 
-`config-file` points to a key file in the style of the DeepStream plugin
-configuration files. See [`configs/config_nvdsevi.txt`](configs/config_nvdsevi.txt).
+`config-file` points to a configuration file in the style of the DeepStream
+plugins, in one of two formats. As in `nvinfer` and `nvdsanalytics`, the
+extension selects the format:
+
+| Extension | Format | Sample |
+|---|---|---|
+| `.yml`, `.yaml` | YAML | [`configs/config_nvdsevi.yml`](configs/config_nvdsevi.yml) |
+| anything else | key file | [`configs/config_nvdsevi.txt`](configs/config_nvdsevi.txt) |
+
+Both have the same groups, keys, ranges and effect, and both can be
+[reloaded while playing](#changing-settings-while-playing). As a key file:
 
 ```ini
 [property]
@@ -493,6 +504,36 @@ min-cells=6
 enable=0
 ```
 
+The same in YAML:
+
+```yaml
+property:
+  config-width: 1920
+  config-height: 1080
+  hold-ms: 2000
+  heartbeat-ms: 10000
+
+# Parking lot: the clock the camera draws and the street behind the lot are
+# ignored.
+source-0:
+  exclude-clock: 1500;1000;1900;1000;1900;1060;1500;1060
+  exclude-street: 0;0;1920;0;1920;380;0;300
+  hold-ms: 5000
+
+# Noisy night camera.
+source-1:
+  threshold: 6
+  min-cells: 6
+
+# Entrance: always inferred.
+source-2:
+  enable: 0
+```
+
+Values are written as in the key file: polygons are `x;y;x;y;...`, not YAML
+lists, and switches are `0` or `1`. The rest of this document writes groups
+and keys the key file way: `[source-0]` is `source-0:` in YAML.
+
 - **`[property]`** (required) sets element properties for every source. Any
   writable property of the element is a valid key, and a value here overrides
   the one set on the element. `config-width` and `config-height` give the
@@ -511,7 +552,9 @@ enable=0
 | `threshold`, `noise-factor`, `min-cells`, `global-change-ratio`, `warmup-ms`, `hold-ms`, `object-hold-ms`, `heartbeat-ms`, `heartbeat-min-ms`, `heartbeat-max-ms`, `feedback-timeout-ms`, `static-object-interval`, `static-object-delay-ms`, `background-tau-ms` | Same meaning and range as the property of the same name |
 
 An unknown group or key, a value out of range or an unreadable file stops the
-element from starting, with the reason in the error message.
+element from starting, with the reason in the error message. In YAML, so do a
+file that is not valid YAML, a group or key given twice, a key without a
+value, a YAML list or map as a value and a second document in the file.
 
 ### Excluded areas
 
@@ -964,7 +1007,6 @@ them, and neither was measured.
   camera at once. Size the GPU for all cameras active.
 - Excluded areas are resolved to whole cells (16×16 pixels by default): an
   area removes every cell it touches, so slightly more than the polygon.
-- The configuration file is INI only; there is no YAML variant.
 - With file sources, keep the `nvstreammux` `batch-size` no larger than the
   number of sources; a larger batch can stall the decoder. This is a
   property of the stream muxer, with or without this plugin.
@@ -999,10 +1041,11 @@ src/gst-plugins/gst-nvdsevi/          plugin (libnvdsgst_evi.so)
   gstnvdseviungate.{h,cpp}            nvdseviungate element
   gstnvdsevi_link.{h,cpp}             gate/ungate link, batch compaction
   nvdsevi_property_parser.{h,cpp}     configuration file parser, excluded areas
+  nvdsevi_property_yaml_parser.{h,cpp}  reader of configuration files in YAML
   evi_lib/evi_core.{h,cu}             change detector (CUDA)
   evi_lib/evi_core_ref.cpp            change detector (host reference)
   evi_lib/evi_state.{h,cpp}           per-source state machine
-configs/config_nvdsevi.txt            sample configuration file
+configs/config_nvdsevi.{txt,yml}      sample configuration file, in both formats
 tests/                                unit, pipeline, gating and timing tests
 scripts/                              container, test media and video helpers
 skills/deepstream-evi-dev/            agent skill for working in this repo

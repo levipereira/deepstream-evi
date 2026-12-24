@@ -12,6 +12,7 @@ Pre-requisites:
 - CUDA toolkit matching the DeepStream release (13.1 for 9.0, 13.2 for 9.1/9.2)
 - GStreamer-1.0 Development package
 - GStreamer-1.0 Base Plugins Development package
+- yaml-cpp Development package
 
 --------------------------------------------------------------------------------
 Compiling and installing the plugin:
@@ -38,4 +39,5 @@ Testing the plugin:
       qtdemux ! h264parse ! nvv4l2decoder ! m.sink_0
 
 Per-source settings and zones of interest are given in a configuration file,
-set with the config-file property. See configs/config_nvdsevi.txt.
+set with the config-file property. See configs/config_nvdsevi.txt (key file)
+and configs/config_nvdsevi.yml (YAML).

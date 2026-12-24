@@ -20,13 +20,16 @@
  *
  * The file is a key file with a [property] group of element-wide settings
  * and optional [source-N] groups that override them for the source with mux
- * pad index N and list the areas of its picture to ignore.
+ * pad index N and list the areas of its picture to ignore. A YAML file with
+ * the same groups and keys is first read into a key file, so everything below
+ * applies to both formats.
  */
 
 #include <cstring>
 #include <string>
 
 #include "nvdsevi_property_parser.h"
+#include "nvdsevi_property_yaml_parser.h"
 
 GST_DEBUG_CATEGORY_EXTERN (gst_nvdsevigate_debug);
 #define GST_CAT_DEFAULT gst_nvdsevigate_debug
@@ -374,6 +377,18 @@ done:
   return ret;
 }
 
+/* The extension selects the format, as in the DeepStream plugins. */
+static gboolean
+load_config_file (GKeyFile * key_file, const gchar * cfg_file_path,
+    GError ** error)
+{
+  if (g_str_has_suffix (cfg_file_path, ".yml") ||
+      g_str_has_suffix (cfg_file_path, ".yaml"))
+    return nvdsevi_load_yaml_config_file (key_file, cfg_file_path, error);
+  return g_key_file_load_from_file (key_file, cfg_file_path, G_KEY_FILE_NONE,
+      error);
+}
+
 gboolean
 nvdsevi_parse_config_file (GstElement * element, const gchar * cfg_file_path,
     GstNvDsEviConfig * config, gboolean runtime)
@@ -389,8 +404,7 @@ nvdsevi_parse_config_file (GstElement * element, const gchar * cfg_file_path,
       GINT_TO_POINTER (runtime ? 1 : 0));
 
   g_key_file_set_list_separator (key_file, ';');
-  if (!g_key_file_load_from_file (key_file, cfg_file_path, G_KEY_FILE_NONE,
-          &error)) {
+  if (!load_config_file (key_file, cfg_file_path, &error)) {
     PARSE_ERROR (element, "%s: %s", cfg_file_path, error->message);
     g_error_free (error);
     goto done;
