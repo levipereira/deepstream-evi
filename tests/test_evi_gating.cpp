@@ -24,12 +24,17 @@
  *      frame is inferred if and only if the gate marked it for inference.
  *   2. A motionless scene with detectable objects is never put to sleep.
  *   3. Without feedback from inference, no source is put to sleep.
+ *   4. Excluded areas, exclusion-as-exit, and a tee before the gate.
+ *   5. With static-object-interval, a motionless scene with detectable
+ *      objects is inferred at the reduced rate, and the tracker still
+ *      reports objects on every frame.
  *
  * Run scripts/prepare_test_media.sh first, inside a DeepStream container.
  */
 
 #include <gst/gst.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
 #include <mutex>
@@ -67,7 +72,43 @@ struct Counters
   guint not_gated_skip = 0;
   /* Skipped frames handed to the tracker as inferred and empty. */
   guint marked_empty = 0;
+  /* Consecutive skipped frames: the current run and the longest. */
+  guint skip_run[MAX_SOURCES] = { 0 };
+  guint longest_skip[MAX_SOURCES] = { 0 };
+  /* Inferred frames by number of objects detected. */
+  std::map<guint, guint> objects;
 };
+
+/* Output of a tracker placed after the point checked by exit_probe. */
+struct Tracked
+{
+  guint frames = 0;
+  guint skipped = 0;
+  guint skipped_without_objects = 0;
+};
+
+static GstPadProbeReturn
+tracked_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  Tracked *t = (Tracked *) user_data;
+  NvDsBatchMeta *batch_meta =
+      gst_buffer_get_nvds_batch_meta (GST_PAD_PROBE_INFO_BUFFER (info));
+
+  if (!batch_meta)
+    return GST_PAD_PROBE_OK;
+  for (NvDsMetaList * l = batch_meta->frame_meta_list; l; l = l->next) {
+    NvDsFrameMeta *f = (NvDsFrameMeta *) l->data;
+    NvDsEviMeta *meta = nvds_evi_get_frame_meta (f);
+
+    t->frames++;
+    if (!meta || meta->infer)
+      continue;
+    t->skipped++;
+    if (f->num_obj_meta == 0)
+      t->skipped_without_objects++;
+  }
+  return GST_PAD_PROBE_OK;
+}
 
 static GstPadProbeReturn
 entry_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
@@ -142,10 +183,14 @@ exit_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
       c->gated++;
     if (!meta->infer && !meta->gated)
       c->not_gated_skip++;
-    if (meta->infer)
+    if (meta->infer) {
       c->infer[s]++;
-    else
+      c->skip_run[s] = 0;
+      c->objects[f->num_obj_meta]++;
+    } else {
       c->skip[s]++;
+      c->longest_skip[s] = std::max (c->longest_skip[s], ++c->skip_run[s]);
+    }
     if (f->num_obj_meta)
       c->with_objects[s]++;
     if ((guint) meta->reason < 16)
@@ -200,6 +245,7 @@ struct Result
 {
   Counters c;
   Other other;
+  Tracked tracked;
   guint64 gate_batches_shared = 0;
   /* From the nvdsevi-activity and nvdsevi-source-stats messages. */
   guint activity_starts[MAX_SOURCES] = { 0 };
@@ -241,6 +287,14 @@ run (const std::string & desc, bool has_ungate, Result * r)
         NULL);
     gst_object_unref (pad);
     gst_object_unref (other);
+  }
+  GstElement *tracked = gst_bin_get_by_name (GST_BIN (pipeline), "tracked");
+  if (tracked) {
+    pad = gst_element_get_static_pad (tracked, "sink");
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, tracked_probe,
+        &r->tracked, NULL);
+    gst_object_unref (pad);
+    gst_object_unref (tracked);
   }
 
   gst_element_set_state (pipeline, GST_STATE_PLAYING);
@@ -316,12 +370,14 @@ print (const char *name, const Result & r, guint sources)
   std::printf ("%s:\n", name);
   for (guint s = 0; s < sources; s++)
     std::printf ("  source %u: frames=%u infer=%u skip=%u with-objects=%u "
-        "[motion=%u hold=%u heartbeat=%u object=%u failsafe=%u]\n", s,
+        "[motion=%u hold=%u heartbeat=%u object=%u static-object=%u "
+        "failsafe=%u]\n", s,
         r.c.frames[s], r.c.infer[s], r.c.skip[s], r.c.with_objects[s],
         r.c.reason[s][NVDS_EVI_REASON_MOTION],
         r.c.reason[s][NVDS_EVI_REASON_HOLD],
         r.c.reason[s][NVDS_EVI_REASON_HEARTBEAT],
         r.c.reason[s][NVDS_EVI_REASON_OBJECT],
+        r.c.reason[s][NVDS_EVI_REASON_STATIC_OBJECT],
         r.c.reason[s][NVDS_EVI_REASON_FAILSAFE]);
   std::printf ("  gate: linked=%d frames-gated=%" G_GUINT64_FORMAT
       " batches-compacted=%" G_GUINT64_FORMAT " | ungate: restored=%"
@@ -535,6 +591,70 @@ main (int argc, char **argv)
     CHECK (r.other.batches > 800 && r.other.bad_layout == 0);
     /* Buffers in use by the other branch were left alone. */
     CHECK (r.gate_batches_shared > 0);
+  }
+
+  /* 6. static-object-interval, on the motionless picture with vehicles. */
+  {
+    const std::string to_tracker = "! " + infer + "! nvdseviungate "
+        "name=ungate ! identity name=sink ! nvtracker tracker-width=960 "
+        "tracker-height=544 ll-lib-file=/opt/nvidia/deepstream/deepstream/"
+        "lib/libnvds_nvmultiobjecttracker.so ll-config-file=/opt/nvidia/"
+        "deepstream/deepstream/samples/configs/deepstream-app/"
+        "config_tracker_IOU.yml ! fakesink name=tracked sync=0 async=0 " +
+        parked + "m.sink_0 ";
+    Result plain, as_exit, blind;
+
+    /* 2 s of warm-up and 3 s of delay are inferred whole. The other 750
+     * frames are inferred one in five: 600 skipped at most. A key frame of
+     * the encoded picture can disturb the detector or the background, and
+     * return the source to every frame for a while. */
+    auto check_reduced = [] (const Result & r) {
+      const guint skipped = r.c.skip[0];
+
+      std::printf ("  skipped=%u longest=%u | tracker: frames=%u skipped=%u "
+          "skipped-without-objects=%u | objects on inferred frames:",
+          skipped, r.c.longest_skip[0], r.tracked.frames, r.tracked.skipped,
+          r.tracked.skipped_without_objects);
+      for (const auto & n : r.c.objects)
+        std::printf (" %u:%u", n.first, n.second);
+      std::printf ("\n");
+      CHECK (r.gate_linked && r.c.frames[0] == 900);
+      CHECK (skipped > 350 && skipped <= 600);
+      CHECK (r.c.longest_skip[0] == 4);
+      /* The source never went idle: that is the only reason to skip. */
+      CHECK (r.c.reason[0][NVDS_EVI_REASON_STATIC_OBJECT] == skipped);
+      CHECK (r.gate_frames_gated == skipped);
+      /* No skipped frame is handed over as empty, and the tracker reports
+       * objects on all of them. */
+      CHECK (r.c.marked_empty == 0);
+      CHECK (r.tracked.frames == 900 && r.tracked.skipped == skipped);
+      CHECK (r.tracked.skipped_without_objects == 0);
+    };
+
+    run (mux1 + "nvdsevigate name=gate static-object-interval=4 " +
+        to_tracker, true, &plain);
+    print ("6a. parked vehicles, static-object-interval", plain, 1);
+    check_integrity (plain);
+    check_reduced (plain);
+
+    /* The same for a source with exclusion-as-exit, whose idle frames are
+     * marked as empty for the tracker: these are not idle. */
+    run (mux1 + "nvdsevigate name=gate "
+        "config-file=configs/config_test_static_exit.txt " + to_tracker, true,
+        &as_exit);
+    print ("6b. the same, with exclusion-as-exit", as_exit, 1);
+    check_integrity (as_exit);
+    check_reduced (as_exit);
+
+    /* Vehicles inside an excluded area cannot be seen moving: every frame is
+     * inferred. */
+    run (mux1 + "nvdsevigate name=gate static-object-interval=4 "
+        "config-file=configs/config_test_exit_default.txt " + to_tracker,
+        true, &blind);
+    print ("6c. the same, vehicles in an excluded area", blind, 1);
+    check_integrity (blind);
+    CHECK (blind.c.frames[0] == 900 && blind.c.skip[0] == 0);
+    CHECK (blind.c.reason[0][NVDS_EVI_REASON_OBJECT] > 600);
   }
 
   std::printf ("test_evi_gating: %s\n", g_fail ? "FAILED" : "PASSED");

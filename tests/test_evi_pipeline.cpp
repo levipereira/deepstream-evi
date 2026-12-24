@@ -238,7 +238,7 @@ main (int argc, char **argv)
         static const char *reasons[] = { "frames-warmup", "frames-motion",
           "frames-hold", "frames-heartbeat", "frames-global-change",
           "frames-failsafe", "frames-no-change", "frames-disabled",
-          "frames-object" };
+          "frames-object", "frames-static-object" };
         guint pad_index = 99;
         guint64 frames = 0, infer = 0, skip = 0, by_reason = 0, v = 0;
         guint64 warmup = 0, active = 0, idle = 0, wakes = 9;
@@ -320,10 +320,10 @@ main (int argc, char **argv)
 
     GstElement *gate = gst_bin_get_by_name (GST_BIN (pipeline), "gate");
     GstStructure *stats = NULL;
-    guint hold = 0, heartbeat = 1;
+    guint hold = 0, heartbeat = 1, static_interval = 0;
     guint64 disabled = 0;
     g_object_get (gate, "stats", &stats, "hold-ms", &hold, "heartbeat-ms",
-        &heartbeat, NULL);
+        &heartbeat, "static-object-interval", &static_interval, NULL);
     gst_structure_get_uint64 (stats, "frames-disabled", &disabled);
     gst_structure_free (stats);
     gst_object_unref (gate);
@@ -337,7 +337,7 @@ main (int argc, char **argv)
         c.skip[1], c.missing, c.bad);
 
     /* [property] overrides the value set on the element. */
-    CHECK (hold == 500 && heartbeat == 0);
+    CHECK (hold == 500 && heartbeat == 0 && static_interval == 4);
     /* Source 0 has the gate disabled: static, yet every frame is inferred. */
     CHECK (c.infer[0] == NUM_FRAMES && c.skip[0] == 0);
     CHECK (disabled == NUM_FRAMES);

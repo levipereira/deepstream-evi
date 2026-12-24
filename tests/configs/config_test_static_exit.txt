@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Used by test_evi_gating: only a strip of sky is excluded, with
+# exclusion-as-exit on, so the vehicles count and are inferred at the reduced
+# rate of static-object-interval. The frames skipped for them must not reach
+# the tracker as inferred and empty.
+[property]
+config-width=1280
+config-height=720
+
+[source-0]
+exclude-sky=0;0;1280;0;1280;100;0;100
+exclusion-as-exit=1
+static-object-interval=4
+static-object-delay-ms=3000
