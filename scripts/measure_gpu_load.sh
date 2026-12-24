@@ -23,9 +23,7 @@
 #   -n LIST   numbers of sources, e.g. -n "4 8 16" (default "4 8"); the
 #             videos are repeated in order to fill the batch
 #   -s SEC    length of each run in seconds (default 60)
-#   -r LIST   "realtime", "saturated" or both (default "saturated");
-#             "realtime" does not work yet: pacing the sources before the
-#             stream muxer stalls the pipeline
+#   -r LIST   "realtime", "saturated" or both (default both)
 #   -o DIR    output directory (default: out/gpu_load_<timestamp>)
 #   -c FILE   nvdsevigate configuration file
 #   -p PROPS  extra nvdsevigate properties
@@ -44,7 +42,7 @@ set -e
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCES="4 8"
 SECONDS_RUN=60
-RUNS="saturated"
+RUNS="realtime saturated"
 OUT=""
 EVI_CONFIG=""
 PROPS=""
@@ -54,7 +52,7 @@ TRACKER="none"
 WIDTH=1280
 HEIGHT=720
 
-usage() { sed -n '5,41p' "$0"; exit 1; }
+usage() { sed -n '5,39p' "$0"; exit 1; }
 while getopts "n:s:r:o:c:p:u:i:t:W:H:" opt; do
   case $opt in
     n) SOURCES="$OPTARG" ;;

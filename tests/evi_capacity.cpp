@@ -32,8 +32,9 @@
  *   SOURCES         number of sources in the batch
  *   SECONDS         stop after this long (0: run to the end of the videos)
  *   SYNC            1: play at the frame rate of the videos (the load of N
- *                   cameras), 0: as fast as possible (the frame rate the
- *                   pipeline can sustain)
+ *                   cameras; each source is paced on its own timestamps),
+ *                   0: as fast as possible (the frame rate the pipeline can
+ *                   sustain)
  *   TRACKER_CONFIG  low-level tracker configuration, or "none"
  *
  * Environment: EVI_MUX_WIDTH, EVI_MUX_HEIGHT (1280x720), EVI_SKIP_SECONDS
@@ -52,6 +53,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "gstnvdsmeta.h"
 #include "nvds_evi_meta.h"
@@ -122,6 +124,38 @@ probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
   return GST_PAD_PROBE_OK;
 }
 
+/* Real-time pacing of one source: a buffer leaves when as much time has
+ * passed since the first one as there is between their timestamps. Counted
+ * from the first buffer because recordings cut from a longer one do not
+ * start at zero. */
+struct Pace
+{
+  guint64 first_pts = GST_CLOCK_TIME_NONE;
+  gint64 first_us = 0;
+};
+
+static GstPadProbeReturn
+pace_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  Pace *pace = (Pace *) user_data;
+  const guint64 pts = GST_BUFFER_PTS (GST_PAD_PROBE_INFO_BUFFER (info));
+
+  if (!GST_CLOCK_TIME_IS_VALID (pts))
+    return GST_PAD_PROBE_OK;
+  if (!GST_CLOCK_TIME_IS_VALID (pace->first_pts)) {
+    pace->first_pts = pts;
+    pace->first_us = g_get_monotonic_time ();
+  } else if (pts > pace->first_pts) {
+    const gint64 due = pace->first_us +
+        (gint64) ((pts - pace->first_pts) / GST_USECOND);
+    const gint64 wait = due - g_get_monotonic_time ();
+    /* A wait this long is a jump in the timestamps, not a frame period. */
+    if (wait > 0 && wait < 2 * G_USEC_PER_SEC)
+      g_usleep ((gulong) wait);
+  }
+  return GST_PAD_PROBE_OK;
+}
+
 static gboolean
 send_eos (gpointer pipeline)
 {
@@ -181,14 +215,15 @@ main (int argc, char **argv)
         "libnvds_nvmultiobjecttracker.so ll-config-file=" + tracker_config +
         " ! ";
   /* Real time is paced per source, on the timestamps of the frames, before
-   * the stream muxer: the legacy muxer stamps the batches from the frame
-   * rate in the caps, which for some files is not the rate of the frames, so
-   * a sink waiting for the clock would play them at another speed. */
+   * the stream muxer (pace_probe): the legacy muxer stamps the batches from
+   * the frame rate in the caps, which for some files is not the rate of the
+   * frames, so a sink waiting for the clock would play them at another
+   * speed. */
   desc += "fakesink name=sink async=0 qos=0 sync=0";
   for (int i = 0; i < n; i++)
     desc += std::string (" uridecodebin uri=file://") + argv[9 + i % videos] +
         " ! identity eos-after=" + std::to_string (max_frames + 1) +
-        (sync ? " sync=true" : "") + " ! m.sink_" + std::to_string (i);
+        " name=src" + std::to_string (i) + " ! m.sink_" + std::to_string (i);
 
   GError *error = NULL;
   GstElement *pipeline = gst_parse_launch (desc.c_str (), &error);
@@ -203,6 +238,17 @@ main (int argc, char **argv)
   gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, probe, &stats, NULL);
   gst_object_unref (pad);
   gst_object_unref (sink);
+
+  std::vector<Pace> paces (n);
+  for (int i = 0; sync && i < n; i++) {
+    GstElement *src = gst_bin_get_by_name (GST_BIN (pipeline),
+        ("src" + std::to_string (i)).c_str ());
+    GstPad *src_pad = gst_element_get_static_pad (src, "src");
+    gst_pad_add_probe (src_pad, GST_PAD_PROBE_TYPE_BUFFER, pace_probe,
+        &paces[i], NULL);
+    gst_object_unref (src_pad);
+    gst_object_unref (src);
+  }
 
   gst_element_set_state (pipeline, GST_STATE_PLAYING);
   if (seconds > 0)
