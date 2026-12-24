@@ -748,8 +748,50 @@ In real time the frame latency is set by the sink waiting for the clock, so
 it does not change: the elements add about a quarter of a millisecond per
 batch, and gating takes about a millisecond off `nvinfer`. With the pipeline
 saturated (files played as fast as possible) the detector is the bottleneck,
-and gating shortens the frame latency by a third. GPU load and the maximum
-number of streams have not been measured yet.
+and gating shortens the frame latency by a third. The real-time runs of this
+table were paced by the sink, and the legacy stream muxer then plays these
+recordings at another speed than their own; the times per element stand, the
+real-time frame latency is to be measured again.
+
+GPU load (`scripts/measure_gpu_load.sh`), DeepStream 9.1, RTX 2070 SUPER with
+nothing else on it, the highway recordings (720p, 15 frames per second)
+repeated to fill the batch, sample detector, NvDCF tracker, presence classes
+`0;1;2`. One run of 45 to 50 seconds per line; GPU, memory and power as
+reported by `nvidia-smi` for the card.
+
+Cameras playing in real time:
+
+| Cameras | Pipeline | Frames inferred | GPU | Power | GPU memory |
+|---|---|---|---|---|---|
+| 4 | No EVI | 100% | 6.0% | 49.0 W | 921 MiB |
+| 4 | EVI, `mode=1` | 48.9% | 3.2% | 45.4 W | 917 MiB |
+| 8 | No EVI | 100% | 10.3% | 51.9 W | 1050 MiB |
+| 8 | EVI, `mode=1` | 52.3% | 6.2% | 48.7 W | 1084 MiB |
+| 16 | No EVI | 100% | 20.6% | 62.9 W | 1367 MiB |
+| 16 | EVI, `mode=1` | 55.2% | 11.7% | 56.1 W | 1415 MiB |
+
+With `mode=0` (measuring only) the GPU load was that of the pipeline without
+EVI (6.0%, 11.0% and 20.3%). Every source kept its frame rate in every run.
+
+Files played as fast as possible:
+
+| Sources in the batch | Pipeline | Frames inferred | Frames per second | Real-time streams that is worth | GPU | Power |
+|---|---|---|---|---|---|---|
+| 4 | No EVI | 100% | 1265 | 84 | 98.5% | 205 W |
+| 4 | EVI, `mode=0` | 100% | 1262 | 84 | 98.9% | 209 W |
+| 4 | EVI, `mode=1` | 50.9% | 1626 | 108 | 76.2% | 168 W |
+| 8 | No EVI | 100% | 1229 | 82 | 92.9% | 203 W |
+| 8 | EVI, `mode=0` | 100% | 1267 | 84 | 96.0% | 206 W |
+| 8 | EVI, `mode=1` | 49.4% | 1655 | 110 | 68.1% | 167 W |
+
+On this busy road about half of the frames are inferred. In real time the
+GPU load of the pipeline falls by 40% to 47% (it includes decoding and the
+tracker, which gating does not remove from frames with objects). Saturated,
+the pipeline delivers about 30% more frames per second while the GPU goes
+from full to about 70%: with gating the detector is no longer what limits the
+pipeline, and what does was not identified. These are single runs on one
+scene with a small detector; a quieter camera or a heavier detector changes
+them, and neither was measured.
 
 ## Limitations
 
