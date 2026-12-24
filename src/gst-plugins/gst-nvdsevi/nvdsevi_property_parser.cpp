@@ -77,7 +77,9 @@ static const SourceKey source_keys[] = {
   { "heartbeat-max-ms", NVDSEVI_SET_HEARTBEAT_MAX_MS, FALSE },
   { "background-tau-ms", NVDSEVI_SET_BACKGROUND_TAU_MS, FALSE },
   { "object-hold-ms", NVDSEVI_SET_OBJECT_HOLD_MS, FALSE },
-  { "feedback-timeout-ms", NVDSEVI_SET_FEEDBACK_TIMEOUT_MS, FALSE }
+  { "feedback-timeout-ms", NVDSEVI_SET_FEEDBACK_TIMEOUT_MS, FALSE },
+  { "static-object-interval", NVDSEVI_SET_STATIC_OBJECT_INTERVAL, FALSE },
+  { "static-object-delay-ms", NVDSEVI_SET_STATIC_OBJECT_DELAY_MS, FALSE }
 };
 
 /* Validates a [source-N] value against the range of the element property
@@ -157,6 +159,12 @@ parse_source_value (GstElement * element, GKeyFile * key_file,
       break;
     case NVDSEVI_SET_FEEDBACK_TIMEOUT_MS:
       src->state.feedback_timeout_ms = (guint64) value;
+      break;
+    case NVDSEVI_SET_STATIC_OBJECT_INTERVAL:
+      src->state.static_interval = (guint) value;
+      break;
+    case NVDSEVI_SET_STATIC_OBJECT_DELAY_MS:
+      src->state.static_delay_ms = (guint64) value;
       break;
     default:
       break;

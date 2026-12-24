@@ -315,17 +315,21 @@ gst_nvdseviungate_query (GstBaseTransform * btrans, GstPadDirection direction,
       query);
 }
 
-/* TRUE if the box overlaps at least one cell outside the excluded areas. */
-static gboolean
-gst_nvdseviungate_in_zones (const GstNvDsEviPresenceZones & zones,
-    const NvOSD_RectParams & rect)
+/* Counts the cells under the box, and returns how many of them are outside
+ * the excluded areas. */
+static guint
+gst_nvdseviungate_analysed_cells (const GstNvDsEviPresenceZones & zones,
+    const NvOSD_RectParams & rect, guint * total)
 {
+  guint analysed = 0;
+
+  *total = 0;
   if (zones.cell == 0 || rect.width <= 0 || rect.height <= 0)
-    return FALSE;
+    return 0;
 
   const gfloat right = rect.left + rect.width, bottom = rect.top + rect.height;
   if (right <= 0 || bottom <= 0)
-    return FALSE;
+    return 0;
   const guint x0 = rect.left > 0 ? (guint) (rect.left / zones.cell) : 0;
   const guint y0 = rect.top > 0 ? (guint) (rect.top / zones.cell) : 0;
   const guint x1 = MIN ((guint) ((right - 0.001f) / zones.cell),
@@ -334,20 +338,25 @@ gst_nvdseviungate_in_zones (const GstNvDsEviPresenceZones & zones,
       zones.grid_h - 1);
 
   for (guint y = y0; y <= y1 && y < zones.grid_h; y++)
-    for (guint x = x0; x <= x1 && x < zones.grid_w; x++)
+    for (guint x = x0; x <= x1 && x < zones.grid_w; x++) {
+      (*total)++;
       if (zones.mask[y * zones.grid_w + x])
-        return TRUE;
-  return FALSE;
+        analysed++;
+    }
+  return analysed;
 }
 
-/* Objects of a frame that count as presence. @a zones is NULL when objects
- * anywhere in the frame count. */
+/* Objects of a frame that count as presence, and in @a blind how many of them
+ * the change detector may not see moving. @a zones is NULL when the whole
+ * frame is analysed or the gate has no use for the cells. */
 static guint
 gst_nvdseviungate_count_objects (GstNvDsEviUngate * self,
-    NvDsFrameMeta * frame_meta, const GstNvDsEviPresenceZones * zones)
+    NvDsFrameMeta * frame_meta, const GstNvDsEviPresenceZones * zones,
+    guint * blind)
 {
   guint count = 0;
 
+  *blind = 0;
   for (NvDsMetaList * l = frame_meta->obj_meta_list; l; l = l->next) {
     NvDsObjectMeta *obj = (NvDsObjectMeta *) l->data;
 
@@ -357,9 +366,17 @@ gst_nvdseviungate_count_objects (GstNvDsEviUngate * self,
     if (!self->operate_on_class_ids->empty () &&
         !self->operate_on_class_ids->count (obj->class_id))
       continue;
-    if (zones && !gst_nvdseviungate_in_zones (*zones, obj->rect_params)) {
-      self->stats.objects_excluded++;
-      continue;
+    if (zones) {
+      guint total;
+      const guint analysed = gst_nvdseviungate_analysed_cells (*zones,
+          obj->rect_params, &total);
+
+      if (zones->as_exit && analysed == 0) {
+        self->stats.objects_excluded++;
+        continue;
+      }
+      if (analysed == 0 || 2 * analysed < total)
+        (*blind)++;
     }
     count++;
     GST_LOG_OBJECT (self, "source %u frame %d object: class=%d "
@@ -440,8 +457,9 @@ gst_nvdseviungate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
       if (it != (*self->link)->presence_zones.end ())
         zones = &it->second;
     }
-    report.objects = report.inferred ?
-        gst_nvdseviungate_count_objects (self, frame_meta, zones) : 0;
+    report.blind_objects = 0;
+    report.objects = report.inferred ? gst_nvdseviungate_count_objects (self,
+        frame_meta, zones, &report.blind_objects) : 0;
     self->reports->push_back (report);
 
     if (report.inferred)
@@ -453,17 +471,27 @@ gst_nvdseviungate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
     GST_LOG_OBJECT (self, "source %u frame %d: inferred=%d objects=%u",
         frame_meta->pad_index, frame_meta->frame_num, report.inferred,
         report.objects);
+    if (report.blind_objects)
+      GST_LOG_OBJECT (self, "source %u frame %d: %u object(s) mostly inside "
+          "the excluded areas", frame_meta->pad_index, frame_meta->frame_num,
+          report.blind_objects);
   }
   self->stats.batches++;
 
   /* exclusion-as-exit lets a source go idle while the tracker still holds
    * targets inside its excluded areas. Those objects are treated as gone, so
-   * the frames that were not inferred are handed to the tracker as inferred
-   * and empty: it stops reporting the targets and ends them, instead of
-   * predicting them for as long as the source is idle. */
+   * the frames skipped while idle are handed to the tracker as inferred and
+   * empty: it stops reporting the targets and ends them, instead of
+   * predicting them for as long as the source is idle. A frame skipped while
+   * the source is active (static-object-interval) has objects: marking it
+   * would end the targets of objects that are still there. */
   if (*self->link) {
     for (NvDsFrameMeta * frame_meta : *self->hidden) {
-      if ((*self->link)->presence_zones.count (frame_meta->pad_index)) {
+      const NvDsEviMeta *meta = nvds_evi_get_frame_meta (frame_meta);
+      auto it = (*self->link)->presence_zones.find (frame_meta->pad_index);
+
+      if (it != (*self->link)->presence_zones.end () && it->second.as_exit &&
+          meta && meta->state == NVDS_EVI_STATE_IDLE) {
         frame_meta->bInferDone = TRUE;
         self->stats.frames_marked_empty++;
       }

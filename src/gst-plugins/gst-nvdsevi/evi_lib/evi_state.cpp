@@ -32,6 +32,14 @@ static const uint64_t kAbsorbFactor = 4;
 /* A timestamp jump larger than this restarts the warm-up. */
 static const uint64_t kMaxGapMs = 5000;
 
+/* Reports that must agree before frames of a still object are skipped. More
+ * than the probation age of the sample tracker configurations (5 at most): a
+ * target still in probation ends on its first frame without a detection. */
+static const uint32_t kStaticMinAcks = 8;
+
+/* Longest time without inference while objects are present. */
+static const uint64_t kStaticMaxGapMs = 1000;
+
 void
 SourceState::reset ()
 {
@@ -42,8 +50,15 @@ SourceState::reset ()
 }
 
 void
+SourceState::restart_static ()
+{
+  m_static_acks = 0;
+  m_static_from = m_now;
+}
+
+void
 SourceState::report (uint32_t epoch, uint64_t t_ms, bool inferred,
-    uint32_t objects)
+    uint32_t objects, uint32_t blind_objects)
 {
   if (epoch != m_epoch || !inferred)
     return;
@@ -55,6 +70,15 @@ SourceState::report (uint32_t epoch, uint64_t t_ms, bool inferred,
     if (!m_object_seen || t_ms > m_last_object)
       m_last_object = t_ms;
     m_object_seen = true;
+  }
+  if (t_ms > m_last_change && t_ms > m_static_from) {
+    if (objects == 0 || blind_objects > 0)
+      m_static_acks = 0;
+    else if (m_static_acks > 0 && objects != m_static_count)
+      m_static_acks = 1;
+    else
+      m_static_acks++;
+    m_static_count = objects;
   }
   /* Frames are reported in order: everything up to t_ms is acknowledged. */
   if (m_unacked) {
@@ -74,6 +98,7 @@ SourceState::prepare (const StateConfig & cfg, uint64_t t_ms)
   uint64_t dt = m_started ? t_ms - m_last_t : 0;
   m_now = t_ms;
   m_last_t = t_ms;
+  m_dt = dt;
 
   Prepare p;
   p.reset = m_pending_reset;
@@ -129,6 +154,34 @@ SourceState::sleep_allowed (const StateConfig & cfg) const
   return m_ack_seen && m_last_ack >= required;
 }
 
+/* TRUE if the frame can be skipped although objects are detected: nothing has
+ * moved for a while, the detector keeps reporting the same objects, change
+ * detection sees all of them, and the last inferred frame came back. */
+bool
+SourceState::skip_static (const StateConfig & cfg, const FrameResult & r) const
+{
+  if (cfg.static_interval == 0 || !cfg.feedback || m_state != State::ACTIVE ||
+      m_pending_reset)
+    return false;
+  if (m_now - m_last_change < std::max (cfg.static_delay_ms, cfg.hold_ms) ||
+      m_static_acks < kStaticMinAcks)
+    return false;
+
+  /* Any cell over threshold, confirmed or not, may be an object starting to
+   * move or a new one. */
+  if (r.raw_cells > 0)
+    return false;
+
+  /* Frames are inferred often enough for the detections of a still object
+   * never to run out of object_hold_ms. */
+  const uint64_t max_gap = std::min (cfg.object_hold_ms / 3, kStaticMaxGapMs);
+  const uint64_t gap = std::min ((cfg.static_interval + 1) * m_dt, max_gap);
+  if (m_unacked && m_now - m_unacked_since > 2 * gap)
+    return false;
+  return m_frames_since_infer < cfg.static_interval &&
+      m_now - m_last_infer < max_gap;
+}
+
 Decision
 SourceState::update (const StateConfig & cfg, const FrameResult * r)
 {
@@ -175,8 +228,9 @@ SourceState::update (const StateConfig & cfg, const FrameResult * r)
     m_state = State::ACTIVE;
   } else if (cfg.feedback && m_object_seen &&
       m_now - m_last_object < cfg.object_hold_ms) {
-    d.infer = true;
-    d.reason = Reason::OBJECT;
+    const bool skip = skip_static (cfg, *r);
+    d.infer = !skip;
+    d.reason = skip ? Reason::STATIC_OBJECT : Reason::OBJECT;
     d.wake = m_state == State::IDLE;
     m_state = State::ACTIVE;
   } else if (m_state == State::ACTIVE && m_now - m_last_change < cfg.hold_ms) {
@@ -212,6 +266,9 @@ SourceState::update (const StateConfig & cfg, const FrameResult * r)
     }
   }
 
+  if (d.reason == Reason::WARMUP || d.reason == Reason::MOTION ||
+      d.reason == Reason::GLOBAL_CHANGE || d.reason == Reason::FAILSAFE)
+    m_static_acks = 0;
   if (d.infer && !m_unacked) {
     m_unacked = true;
     m_unacked_since = m_now;
@@ -250,6 +307,7 @@ reason_name (Reason r)
     case Reason::NO_CHANGE: return "no-change";
     case Reason::DISABLED: return "disabled";
     case Reason::OBJECT: return "object";
+    case Reason::STATIC_OBJECT: return "static-object";
   }
   return "unknown";
 }

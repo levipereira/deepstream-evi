@@ -65,6 +65,8 @@ enum
   PROP_EXCLUSION_AS_EXIT,
   PROP_OBJECT_HOLD_MS,
   PROP_FEEDBACK_TIMEOUT_MS,
+  PROP_STATIC_OBJECT_INTERVAL,
+  PROP_STATIC_OBJECT_DELAY_MS,
   PROP_MAX_SOURCES,
   PROP_MAX_CELLS,
   PROP_CELL_SIZE,
@@ -108,6 +110,8 @@ enum
 #define DEFAULT_EXCLUSION_AS_EXIT FALSE
 #define DEFAULT_OBJECT_HOLD_MS 3000
 #define DEFAULT_FEEDBACK_TIMEOUT_MS 5000
+#define DEFAULT_STATIC_OBJECT_INTERVAL 0
+#define DEFAULT_STATIC_OBJECT_DELAY_MS 3000
 
 /* Batches between attempts to find an nvdseviungate element downstream. */
 #define LINK_RETRY_BATCHES 64
@@ -121,6 +125,13 @@ enum
 
 #define INDEX_UNSUPPORTED (-1)
 #define INDEX_DISABLED (-2)
+
+/* Values of presence_published. */
+#define PRESENCE_NONE 0
+/* The cell map, to tell the objects the change detector cannot follow. */
+#define PRESENCE_CELLS 1
+/* The cell map, with objects inside the excluded areas treated as gone. */
+#define PRESENCE_AS_EXIT 2
 
 #define GST_CAPS_FEATURE_MEMORY_NVMM "memory:NVMM"
 
@@ -243,6 +254,22 @@ gst_nvdsevigate_class_init (GstNvDsEviGateClass * klass)
           "for this long, the source is inferred on every frame until they "
           "are. Needs nvdseviungate", 100, G_MAXUINT,
           DEFAULT_FEEDBACK_TIMEOUT_MS, rw_playing));
+
+  g_object_class_install_property (gobject_class, PROP_STATIC_OBJECT_INTERVAL,
+      g_param_spec_uint ("static-object-interval", "Static object interval",
+          "Number of consecutive frames of a source to be skipped for "
+          "inference while objects are detected in it and none of them "
+          "moves. An object that appears without a visible change is then "
+          "found up to this many frames later. Keep it at most a third of "
+          "the maxShadowTrackingAge of the tracker; 2 to 8 recommended. "
+          "Needs nvdseviungate and mode=1. 0 infers every frame", 0, 60,
+          DEFAULT_STATIC_OBJECT_INTERVAL, rw_playing));
+
+  g_object_class_install_property (gobject_class, PROP_STATIC_OBJECT_DELAY_MS,
+      g_param_spec_uint ("static-object-delay-ms", "Static object delay",
+          "Time in milliseconds without change, and at least hold-ms, before "
+          "static-object-interval takes effect on a source with objects", 500,
+          G_MAXUINT, DEFAULT_STATIC_OBJECT_DELAY_MS, rw_playing));
 
   g_object_class_install_property (gobject_class, PROP_MAX_SOURCES,
       g_param_spec_uint ("max-sources", "Maximum sources",
@@ -421,6 +448,8 @@ gst_nvdsevigate_init (GstNvDsEviGate * self)
   self->state_config.background_tau_ms = DEFAULT_BACKGROUND_TAU_MS;
   self->state_config.object_hold_ms = DEFAULT_OBJECT_HOLD_MS;
   self->state_config.feedback_timeout_ms = DEFAULT_FEEDBACK_TIMEOUT_MS;
+  self->state_config.static_interval = DEFAULT_STATIC_OBJECT_INTERVAL;
+  self->state_config.static_delay_ms = DEFAULT_STATIC_OBJECT_DELAY_MS;
 
   g_mutex_init (&self->lock);
   self->core = new std::unique_ptr<evi::Core> ();
@@ -434,7 +463,7 @@ gst_nvdsevigate_init (GstNvDsEviGate * self)
   self->zone_core = new std::unordered_map<guint, guint64> ();
   self->zone_scratch = new std::vector<guint8> ();
   self->zone_maps = new std::unordered_map<guint, GstNvDsEviPresenceZones> ();
-  self->presence_published = new std::unordered_map<guint, gboolean> ();
+  self->presence_published = new std::unordered_map<guint, guint> ();
   self->link = new GstNvDsEviLinkPtr ();
   self->reports = new std::vector<GstNvDsEviReport> ();
   self->infer_flags = new std::vector<bool> ();
@@ -505,7 +534,7 @@ gst_nvdsevigate_stats_structure (GstNvDsEviGate * self)
  * NvDsEviState. */
 static const gchar *const reason_fields[GST_NVDSEVI_NUM_REASONS] = {
   "warmup", "motion", "hold", "heartbeat", "global-change", "failsafe",
-  "no-change", "disabled", "object"
+  "no-change", "disabled", "object", "static-object"
 };
 static const gchar *const state_fields[GST_NVDSEVI_NUM_STATES] = {
   "warmup-ms", "active-ms", "idle-ms"
@@ -592,6 +621,12 @@ gst_nvdsevigate_set_property (GObject * object, guint prop_id,
       break;
     case PROP_FEEDBACK_TIMEOUT_MS:
       self->state_config.feedback_timeout_ms = g_value_get_uint (value);
+      break;
+    case PROP_STATIC_OBJECT_INTERVAL:
+      self->state_config.static_interval = g_value_get_uint (value);
+      break;
+    case PROP_STATIC_OBJECT_DELAY_MS:
+      self->state_config.static_delay_ms = g_value_get_uint (value);
       break;
     case PROP_MAX_SOURCES:
       self->max_sources = g_value_get_uint (value);
@@ -689,6 +724,12 @@ gst_nvdsevigate_get_property (GObject * object, guint prop_id,
     case PROP_FEEDBACK_TIMEOUT_MS:
       g_value_set_uint (value,
           (guint) self->state_config.feedback_timeout_ms);
+      break;
+    case PROP_STATIC_OBJECT_INTERVAL:
+      g_value_set_uint (value, self->state_config.static_interval);
+      break;
+    case PROP_STATIC_OBJECT_DELAY_MS:
+      g_value_set_uint (value, (guint) self->state_config.static_delay_ms);
       break;
     case PROP_MAX_SOURCES:
       g_value_set_uint (value, self->max_sources);
@@ -951,6 +992,9 @@ gst_nvdsevigate_source_config (GstNvDsEviGate * self, guint source,
 
   *cfg = self->state_config;
   cfg->feedback = self->linked;
+  /* Frames that are only marked, not hidden, have detections of their own. */
+  if (self->mode != 1)
+    cfg->static_interval = 0;
   *threshold = self->threshold;
   *noise_factor = self->noise_factor;
   if (it == self->config->sources.end ())
@@ -981,6 +1025,10 @@ gst_nvdsevigate_source_config (GstNvDsEviGate * self, guint source,
     cfg->object_hold_ms = src.state.object_hold_ms;
   if (src.set & NVDSEVI_SET_FEEDBACK_TIMEOUT_MS)
     cfg->feedback_timeout_ms = src.state.feedback_timeout_ms;
+  if ((src.set & NVDSEVI_SET_STATIC_OBJECT_INTERVAL) && self->mode == 1)
+    cfg->static_interval = src.state.static_interval;
+  if (src.set & NVDSEVI_SET_STATIC_OBJECT_DELAY_MS)
+    cfg->static_delay_ms = src.state.static_delay_ms;
   return &src;
 }
 
@@ -1329,7 +1377,7 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
       auto it = self->sources->find (report.source);
       if (it != self->sources->end ())
         it->second.report (report.epoch, report.t_ms, report.inferred,
-            report.objects);
+            report.objects, report.blind_objects);
       if (report.objects > 0) {
         auto ps = self->per_source->find (report.source);
         if (ps != self->per_source->end ())
@@ -1394,21 +1442,36 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
     }
     self->input_index->push_back (index);
 
-    /* Tell the ungate element where objects of this source count. */
+    /* Tell the ungate element where objects of this source count, and where
+     * the change detector can see them move. */
     {
-      const gboolean wanted = ((src &&
-              (src->set & NVDSEVI_SET_EXCLUSION_AS_EXIT)) ?
-          src->exclusion_as_exit : self->exclusion_as_exit) &&
-          self->zone_maps->count (source);
+      const gboolean as_exit = (src &&
+          (src->set & NVDSEVI_SET_EXCLUSION_AS_EXIT)) ?
+          src->exclusion_as_exit : self->exclusion_as_exit;
+      const guint wanted = !self->zone_maps->count (source) ? PRESENCE_NONE :
+          as_exit ? PRESENCE_AS_EXIT :
+          cfg.static_interval > 0 ? PRESENCE_CELLS : PRESENCE_NONE;
       auto pub = self->presence_published->find (source);
 
       if (pub == self->presence_published->end () || pub->second != wanted) {
-        std::lock_guard<std::mutex> guard ((*self->link)->lock);
-        if (wanted)
-          (*self->link)->presence_zones[source] = (*self->zone_maps)[source];
-        else
-          (*self->link)->presence_zones.erase (source);
+        {
+          std::lock_guard<std::mutex> guard ((*self->link)->lock);
+          if (wanted != PRESENCE_NONE) {
+            GstNvDsEviPresenceZones & zones =
+                (*self->link)->presence_zones[source];
+
+            zones = (*self->zone_maps)[source];
+            zones.as_exit = wanted == PRESENCE_AS_EXIT;
+          } else {
+            (*self->link)->presence_zones.erase (source);
+          }
+        }
         (*self->presence_published)[source] = wanted;
+        /* Reports made with the previous cells may have missed an object
+         * that cannot be seen moving. */
+        auto state = self->sources->find (source);
+        if (state != self->sources->end ())
+          state->second.restart_static ();
       }
     }
   }

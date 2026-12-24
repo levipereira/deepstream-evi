@@ -182,7 +182,7 @@ For every batched buffer `nvdsevigate`:
 | State | Frames inferred | Leaves when |
 |---|---|---|
 | `WARMUP` | all | `warmup-ms` elapsed |
-| `ACTIVE` | all | conditions below |
+| `ACTIVE` | all (one in N+1 with [still objects](#objects-that-do-not-move), if enabled) | conditions below |
 | `IDLE` | one every `heartbeat-ms` | a change is confirmed, or a heartbeat frame comes back with objects |
 
 A source stays `ACTIVE` while any of these holds:
@@ -214,6 +214,47 @@ Safety rules:
 
 The second and third conditions for staying active, and the feedback timeout,
 need `nvdseviungate`. Without it the decision uses change only.
+
+### Objects that do not move
+
+A parked car keeps its camera inferred on every frame for as long as the
+detector sees it. `static-object-interval=N` lowers that to one frame in
+N+1, like `interval` of `nvinfer` but for each camera on its own and only in
+this situation; the tracker fills in the frames between. It is meant for car
+parks, yards and loading docks. On a road, where something always moves, it
+saves next to nothing.
+
+> **It is off by default because it can delay a detection.** A new object that
+> appears without putting a single cell over threshold is found up to N
+> frames later, and about one second at most, instead of on the next frame.
+> It is the blind spot of an idle source, with a much shorter wait. Any
+> visible change is inferred on the frame where it happens, as always.
+
+The frames in between are skipped (reason `STATIC_OBJECT`, state `ACTIVE`)
+only while all of this holds:
+
+- no change was confirmed for `static-object-delay-ms`, nor for `hold-ms`;
+- the last 8 inferred frames came back with objects, and with the same
+  number of them. One empty result, or a different number, and every frame is
+  inferred until 8 agree again;
+- not one cell of the frame is over threshold, not even unconfirmed;
+- no more than N frames, and less than a third of `object-hold-ms` and less
+  than one second, passed since the last inferred frame;
+- the last inferred frames came back within two intervals. A pipeline whose
+  results take longer than about one interval saves less;
+- every object counted has at least half of its box outside the
+  [excluded areas](#excluded-areas): the change detector would not see
+  another one move;
+- `nvdseviungate` is linked and `mode=1`.
+
+A vehicle that has just parked is itself a change until the background
+absorbs it (four times `background-tau-ms`, 40 s by default), so the lower rate
+starts that much after it stops. A detector that keeps changing its mind about
+a distant object keeps the source at the full rate; restrict presence with
+`operate-on-class-ids`. Leave `interval` of `nvinfer` at 0: the two would
+multiply. `frames-static-object` in the
+[statistics per source](#nvdsevigate) counts the frames skipped. See
+[Trackers](#trackers) before enabling it.
 
 ### What is per source and what is global
 
@@ -336,6 +377,8 @@ forever; restrict presence with `operate-on-class-ids`.
 | `heartbeat-min-ms` | Not 0: the first heartbeat after a source goes idle comes after this long, and the interval doubles on each heartbeat up to `heartbeat-ms`. Costs GPU, never detections ¹ | Milliseconds | 0 |
 | `heartbeat-max-ms` | Above `heartbeat-ms`: the interval of an idle source keeps doubling up to this, while each heartbeat comes back without objects. **An object that does not move is then found later**; 0 disables, maximum 600000 ¹ ² | Milliseconds | 0 |
 | `feedback-timeout-ms` | Time without inference results after which a source is inferred on every frame ¹ ² | Milliseconds | 5000 |
+| `static-object-interval` | Frames skipped between two inferred ones while objects are detected and none of them moves; see [Objects that do not move](#objects-that-do-not-move). **An object that appears without a visible change is found later.** 2 to 8 recommended, and at most a third of the tracker's `maxShadowTrackingAge`; needs `mode=1`; 0 disables ¹ ² | 0 to 60 | 0 |
+| `static-object-delay-ms` | Time without change, and at least `hold-ms`, before `static-object-interval` takes effect ¹ ² | Milliseconds, 500 or more | 3000 |
 | `background-tau-ms` | Time constant of the background model. A cell that stays strongly changed for 4 times this long is absorbed into it ¹ | Milliseconds | 10000 |
 | `stats-interval` | Seconds between `nvdsevi-stats` bus messages; 0 disables | Seconds | 0 |
 | `activity-events` | Post an `nvdsevi-activity` bus message when a source starts and when it stops being active (not idle) ¹ | Boolean | false |
@@ -365,7 +408,7 @@ by camera. All counters are since the element started:
 |---|---|
 | `unique-id`, `source-id`, `pad-index` | The element and the source |
 | `frames`, `frames-infer`, `frames-skip`, `frames-gated` | As in `nvdsevi-stats`, for this source |
-| `frames-warmup`, `frames-motion`, `frames-hold`, `frames-object`, `frames-heartbeat`, `frames-global-change`, `frames-failsafe`, `frames-no-change`, `frames-disabled` | Frames by reason of the decision; they add up to `frames` |
+| `frames-warmup`, `frames-motion`, `frames-hold`, `frames-object`, `frames-static-object`, `frames-heartbeat`, `frames-global-change`, `frames-failsafe`, `frames-no-change`, `frames-disabled` | Frames by reason of the decision; they add up to `frames` |
 | `warmup-ms`, `active-ms`, `idle-ms` | Stream time in each state, from the timestamps of the frames |
 | `wake-events`, `wakes-motion`, `wakes-object`, `wakes-global-change`, `wakes-failsafe` | Times the source left the idle state, in total and by reason |
 | `state`, `epoch` | State on the last frame (0 warm-up, 1 active, 2 idle) and life of the source |
@@ -465,7 +508,7 @@ enable=0
 | `exclude-<label>` | Area to ignore, as a polygon `x;y;x;y;...` of three points or more. Several keys can be given. See [Excluded areas](#excluded-areas) |
 | `exclusion-as-exit` | `1`: an object entirely inside the excluded areas is treated as gone; see [Excluded areas and objects](#excluded-areas-and-objects) |
 | `activity-events` | `1`: post `nvdsevi-activity` messages for this source |
-| `threshold`, `noise-factor`, `min-cells`, `global-change-ratio`, `warmup-ms`, `hold-ms`, `object-hold-ms`, `heartbeat-ms`, `heartbeat-min-ms`, `heartbeat-max-ms`, `feedback-timeout-ms`, `background-tau-ms` | Same meaning and range as the property of the same name |
+| `threshold`, `noise-factor`, `min-cells`, `global-change-ratio`, `warmup-ms`, `hold-ms`, `object-hold-ms`, `heartbeat-ms`, `heartbeat-min-ms`, `heartbeat-max-ms`, `feedback-timeout-ms`, `static-object-interval`, `static-object-delay-ms`, `background-tau-ms` | Same meaning and range as the property of the same name |
 
 An unknown group or key, a value out of range or an unreadable file stops the
 element from starting, with the reason in the error message.
@@ -554,8 +597,8 @@ the [Roadmap](#roadmap).
 
 With a tracker, `exclusion-as-exit` lets a source go idle while the tracker
 still holds targets inside the excluded areas. So that the tracker does not
-keep predicting them, `nvdseviungate` hands the frames of such a source that
-were not inferred to the tracker as inferred and empty; see
+keep predicting them, `nvdseviungate` hands the frames such a source skips
+while idle to the tracker as inferred and empty; see
 [Trackers](#trackers).
 
 Objects inside excluded areas are still detected and tracked while the source
@@ -624,7 +667,7 @@ if (evi && !evi->infer) {
 |---|---|
 | `infer` | The frame needs inference |
 | `gated` | The frame was hidden from the inference element |
-| `reason` | `WARMUP`, `MOTION`, `HOLD`, `OBJECT`, `HEARTBEAT`, `GLOBAL_CHANGE`, `FAILSAFE`, `NO_CHANGE` or `DISABLED` |
+| `reason` | `WARMUP`, `MOTION`, `HOLD`, `OBJECT`, `STATIC_OBJECT`, `HEARTBEAT`, `GLOBAL_CHANGE`, `FAILSAFE`, `NO_CHANGE` or `DISABLED` |
 | `state` | `WARMUP`, `ACTIVE` or `IDLE` after this frame |
 | `score` | Fraction of the enabled cells that changed |
 | `changed_cells`, `raw_cells`, `total_cells` | Confirmed, over-threshold and enabled cells |
@@ -653,6 +696,29 @@ property of `nvinfer`.
 - The tracker itself is not gated. IOU and NvSORT do no work on a frame
   without detections; NvDCF and NvDeepSORT still convert the batch surface.
 
+### Trackers and `static-object-interval`
+
+On a frame skipped with reason `STATIC_OBJECT` the tracker predicts its
+targets, as it does with `interval` of `nvinfer`. What reaches the
+application depends on the tracker:
+
+- IOU and NvDCF report the target on the skipped frames, as a predicted box.
+- **NvSORT, in its sample configuration, does not**: without a detection the
+  target falls below `minTrackerConfidence`. The ID is kept, but the object is
+  missing from the output of N frames out of N+1, and whatever counts objects
+  per frame after the tracker (`nvdsanalytics`, for example) sees it blink.
+  Prefer IOU or NvDCF with this option, or an application that tolerates the
+  gaps.
+- Without a tracker, objects are present only on the inferred frames.
+
+Each skipped frame ages the targets. Keep `static-object-interval` at most a
+third of the tracker's `maxShadowTrackingAge`, so that a detection or two can
+fail before a target ends. The sample configurations have 38 (IOU), 26
+(NvSORT), 51 (NvDCF) and 68 (NvDeepSORT): up to 8 suits all of them, and 2 to
+8 is the recommended range. The 8 agreeing results required first are more
+than the `probationAge` of the sample configurations; with a tracker set to a
+longer probation, a new target could end on the first skipped frame.
+
 ### Trackers and `exclusion-as-exit`
 
 Without `exclusion-as-exit` a source only goes idle when it has no object
@@ -664,10 +730,11 @@ NvSORT does not: in its sample configuration a target without a detection
 falls below `minTrackerConfidence` and is not reported.
 
 To make every tracker behave the same, `nvdseviungate` sets `bInferDone` on
-the frames it restores for a source with `exclusion-as-exit`. The tracker
+the frames a source with `exclusion-as-exit` skips while idle. The tracker
 then sees an inferred frame without objects, stops reporting the target and
 ends it after `maxShadowTrackingAge`. This is the meaning of the option
-applied to tracking: the object is treated as gone.
+applied to tracking: the object is treated as gone. Frames skipped by
+`static-object-interval` are never marked: their objects are still there.
 
 Consequences:
 
@@ -709,8 +776,10 @@ and must match the host reference implementation bit for bit.
 DeepStream sample detector and verifies that every frame of every source
 reaches the end once, in order and on the surface it entered with; that a
 frame is inferred if and only if the gate asked for it; that a motionless
-picture with vehicles is never put to sleep; that no source sleeps when
-inference results stop arriving; and that a branch sharing the buffers
+picture with vehicles is never put to sleep; that with
+`static-object-interval` it is inferred at the lower rate and a tracker still
+reports objects on every frame, with and without `exclusion-as-exit`; that no
+source sleeps when inference results stop arriving; and that a branch sharing the buffers
 through a `tee` before the gate sees every batch whole. The first run builds the TensorRT engine.
 
 ### Measured
@@ -881,6 +950,10 @@ them, and neither was measured.
 - The object that keeps a camera awake must be one the detector reports. An
   object the detector misses and that does not move is only looked for at
   each heartbeat.
+- `static-object-interval` trades detection delay for GPU load: see
+  [Objects that do not move](#objects-that-do-not-move). An object that
+  replaces another without any visible change is not noticed until the next
+  inferred frame. It has not been measured on real footage yet.
 - An object that stays still for four background time constants (40 s by
   default) is absorbed by the background model. That does not put the camera
   to sleep while the detector sees the object. When it leaves, the camera

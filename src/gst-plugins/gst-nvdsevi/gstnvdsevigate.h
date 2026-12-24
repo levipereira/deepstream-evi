@@ -66,7 +66,7 @@ typedef struct
   gdouble gate_us_max;
 } GstNvDsEviGateStats;
 
-#define GST_NVDSEVI_NUM_REASONS 9
+#define GST_NVDSEVI_NUM_REASONS 10
 #define GST_NVDSEVI_NUM_STATES 3
 
 /** Counters of one source, posted as "nvdsevi-source-stats" messages. */
@@ -149,8 +149,9 @@ struct _GstNvDsEviGate
   /* Cell map of each source that has excluded areas, as built for
    * zone_grid. */
   std::unordered_map<guint, GstNvDsEviPresenceZones> *zone_maps;
-  /* Sources whose cell map is currently published to the ungate element. */
-  std::unordered_map<guint, gboolean> *presence_published;
+  /* What is currently published to the ungate element for each source: one
+   * of the PRESENCE_ values. */
+  std::unordered_map<guint, guint> *presence_published;
 
   /* Link to the nvdseviungate element downstream, if there is one. */
   GstNvDsEviLinkPtr *link;

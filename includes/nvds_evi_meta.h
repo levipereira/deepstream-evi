@@ -24,8 +24,9 @@
  * statistics the decision was based on.
  *
  * A frame with infer == FALSE carries no detections because it was not
- * inferred, not because the scene was found empty. NvDsFrameMeta.bInferDone
- * is FALSE on such a frame, except for sources with exclusion-as-exit, where
+ * inferred, not because the scene was found empty; with reason STATIC_OBJECT
+ * objects are known to be there. NvDsFrameMeta.bInferDone is FALSE on such a
+ * frame, except while a source with exclusion-as-exit is idle, where
  * nvdseviungate sets it so that the tracker ends the targets it still holds.
  * Use infer, not bInferDone, to know whether the detector ran on a frame.
  */
@@ -53,7 +54,8 @@ typedef enum
 {
   /** Background model is forming; every frame is inferred. */
   NVDS_EVI_STATE_WARMUP = 0,
-  /** Change seen recently; every frame is inferred. */
+  /** Change or objects seen recently; every frame is inferred, except the
+   * ones skipped with reason STATIC_OBJECT. */
   NVDS_EVI_STATE_ACTIVE = 1,
   /** No change; only heartbeat frames are inferred. */
   NVDS_EVI_STATE_IDLE = 2
@@ -79,7 +81,11 @@ typedef enum
   /** The gate is disabled for the source; the frame was not analysed. */
   NVDS_EVI_REASON_DISABLED = 7,
   /** Objects are detected in the source. Requires nvdseviungate. */
-  NVDS_EVI_REASON_OBJECT = 8
+  NVDS_EVI_REASON_OBJECT = 8,
+  /** The objects detected in the source do not move; the frame is one of
+   * those skipped between two inferred ones. Requires nvdseviungate and
+   * static-object-interval. */
+  NVDS_EVI_REASON_STATIC_OBJECT = 9
 } NvDsEviReason;
 
 /** Start or end of a period of activity of a source, on the frame where it

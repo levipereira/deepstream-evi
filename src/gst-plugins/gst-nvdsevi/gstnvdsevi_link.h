@@ -52,10 +52,12 @@ struct GstNvDsEviReport
   guint64 t_ms;
   gboolean inferred;
   guint objects;
+  /** Of the objects, those with less than half of their box over analysed
+   * cells: the gate may not see them move. */
+  guint blind_objects;
 };
 
-/** Cells of a source that are not in an excluded area, for sources whose
- * objects are treated as gone once they are entirely inside one. */
+/** Cells of a source that are not in an excluded area. */
 struct GstNvDsEviPresenceZones
 {
   guint cell = 0;
@@ -63,6 +65,10 @@ struct GstNvDsEviPresenceZones
   guint grid_h = 0;
   /** One byte per cell, 0 inside the excluded areas. */
   std::vector<guint8> mask;
+  /** exclusion-as-exit: objects entirely inside the excluded areas are
+   * treated as gone. When FALSE the cells only tell which objects are
+   * blind. */
+  gboolean as_exit = FALSE;
 };
 
 /** State shared by a gate and the ungate element paired with it. */
@@ -73,8 +79,8 @@ struct GstNvDsEviLink
   bool attached = false;
   guint gate_id = 0;
   std::vector<GstNvDsEviReport> reports;
-  /** Sources with exclusion-as-exit: only objects that overlap a cell
-   * outside the excluded areas count as presence. */
+  /** Sources with excluded areas and exclusion-as-exit or
+   * static-object-interval. */
   std::unordered_map<guint, GstNvDsEviPresenceZones> presence_zones;
 };
 

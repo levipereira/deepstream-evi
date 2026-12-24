@@ -31,7 +31,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REASONS = ("warmup", "motion", "hold", "heartbeat", "global-change",
-           "failsafe", "no-change", "disabled", "object")
+           "failsafe", "no-change", "disabled", "object", "static-object")
 WAKE_REASONS = ("motion", "object", "global-change", "failsafe")
 STATES = ("warmup", "active", "idle")
 

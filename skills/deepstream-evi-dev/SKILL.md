@@ -80,8 +80,10 @@ tested with CUDA alone.
 7. **Do not attach object metadata, and set `bInferDone` in one case only.**
    `nvtracker` reads `bInferDone` as "detections present" and deletes
    untracked objects. The single exception is in `nvdseviungate`: frames
-   skipped for a source with `exclusion-as-exit` are marked inferred and
-   empty so that the tracker ends the targets it holds in excluded areas.
+   skipped while a source with `exclusion-as-exit` is `IDLE` are marked
+   inferred and empty so that the tracker ends the targets it holds in
+   excluded areas. A `STATIC_OBJECT` frame must never be marked: its objects
+   are still there.
    Everything that needs to know whether the detector ran uses
    `NvDsEviMeta.infer`.
 8. **User metadata needs `copy_func` and `release_func`.** Metadata without a
@@ -102,7 +104,14 @@ tested with CUDA alone.
     `[source-N]` group; a new tuning setting must be added to the element
     property, to `source_keys` in the parser and to the README tables.
     Settings that size GPU memory or the kernel launch stay element-wide.
-12. **Every source file starts with the SPDX header** (`Copyright (c) 2026
+12. **`static-object-interval` is the only case where a source with objects
+    skips frames.** It is off by default and must stay so; off, the decisions
+    are pinned by the hashes in `tests/test_evi_state.cpp`. Every doubt (a
+    cell over threshold, an empty or different result, a late result, an
+    object in an area that is not analysed, new cells published) returns the
+    source to every frame. Do not relax a condition without a run with
+    trackers.
+13. **Every source file starts with the SPDX header** (`Copyright (c) 2026
     Levi Pereira`, `Apache-2.0`).
 
 ## Workflow

@@ -43,10 +43,24 @@ properties, configuration keys and metadata may change between minor versions.
   with no object detected and the frames inferred in them.
 - `scripts/evi_metrics.py`: serves the statistics messages as Prometheus
   metrics.
+- `static-object-interval` and `static-object-delay-ms` (element properties
+  and `[source-N]` keys), off by default: a source whose detected objects do
+  not move is inferred on one frame out of N+1 instead of on every frame.
+  **It can delay the detection of an object that appears without a visible
+  change, by up to N frames and about one second at most.** Any visible
+  change, a result that differs or a result that does not come back returns
+  the source to every frame. Needs `nvdseviungate` and `mode=1`. With the
+  sample configuration of NvSORT the objects are missing from the tracker
+  output on the skipped frames; IOU and NvDCF predict them. The skipped
+  frames have the new reason `NVDS_EVI_REASON_STATIC_OBJECT` and are counted
+  as `frames-static-object`.
 
 ### Changed
 - `NvDsEviMeta` is version 3: `heartbeat_ms` and `event` were added at the
   end. Code built against version 2 reads the fields it knows unchanged.
+- For a source with `exclusion-as-exit`, `nvdseviungate` marks as inferred and
+  empty only the frames skipped while the source is idle, not every frame that
+  was not inferred. The two were the same until `static-object-interval`.
 
 ### Fixed
 - With a `tee` before `nvdsevigate`, hiding frames rearranged a batch that

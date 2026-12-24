@@ -26,6 +26,10 @@
  * how many objects were found. A source then stays ACTIVE while objects are
  * reported, and only goes IDLE once the frames inferred after its last
  * activity were all reported back without objects.
+ *
+ * With static_interval set, a source whose objects have been still for a
+ * while is inferred on one frame out of static_interval + 1 instead of on
+ * every frame. Anything unexpected returns it to every frame.
  */
 
 #ifndef __EVI_STATE_H__
@@ -40,7 +44,8 @@ namespace evi {
 enum class State : uint32_t
 {
   WARMUP = 0,   /**< Background model is forming; every frame is inferred. */
-  ACTIVE = 1,   /**< Change seen recently; every frame is inferred. */
+  ACTIVE = 1,   /**< Change or objects seen recently; every frame is
+                     inferred, except STATIC_OBJECT ones. */
   IDLE = 2      /**< No change; only heartbeat frames are inferred. */
 };
 
@@ -54,7 +59,9 @@ enum class Reason : uint32_t
   FAILSAFE = 5,       /**< Frame could not be analysed. */
   NO_CHANGE = 6,      /**< Idle; the frame does not need inference. */
   DISABLED = 7,       /**< The gate is disabled for the source. */
-  OBJECT = 8          /**< Objects are detected in the source. */
+  OBJECT = 8,         /**< Objects are detected in the source. */
+  STATIC_OBJECT = 9   /**< Objects that do not move; the frame is one of
+                           those skipped between two inferred ones. */
 };
 
 struct StateConfig
@@ -82,6 +89,12 @@ struct StateConfig
   /** Frames sent for inference and not reported back for this long put the
    * source in fail-safe: every frame is inferred. */
   uint64_t feedback_timeout_ms = 5000;
+  /** Frames skipped between two inferred ones while the objects of the
+   * source do not move. 0 infers every frame. Needs feedback. */
+  uint32_t static_interval = 0;
+  /** Time without a confirmed change before frames are skipped; hold_ms if
+   * that is longer. */
+  uint64_t static_delay_ms = 3000;
 };
 
 struct Prepare
@@ -122,9 +135,19 @@ public:
   /**
    * Reports the inference result of a frame this source marked for inference.
    * @a epoch and @a t_ms are the values the frame was decided with. @a inferred
-   * is false when the detector did not run on the frame.
+   * is false when the detector did not run on the frame. @a blind_objects is
+   * how many of the @a objects the change detector cannot follow, because
+   * most of their box is not analysed; any of them keeps static_interval
+   * from taking effect.
    */
-  void report (uint32_t epoch, uint64_t t_ms, bool inferred, uint32_t objects);
+  void report (uint32_t epoch, uint64_t t_ms, bool inferred, uint32_t objects,
+      uint32_t blind_objects);
+
+  /**
+   * Discards the reports static_interval relies on, up to the frame being
+   * decided. Call when what counts as an object, or as a blind one, changes.
+   */
+  void restart_static ();
 
   /** Forgets everything; the next frame starts a warm-up. */
   void reset ();
@@ -143,12 +166,15 @@ public:
 
 private:
   bool sleep_allowed (const StateConfig & cfg) const;
+  bool skip_static (const StateConfig & cfg, const FrameResult & r) const;
 
   bool m_started = false;
   bool m_pending_reset = true;
   State m_state = State::WARMUP;
   uint64_t m_now = 0;
   uint64_t m_last_t = 0;
+  /* Time between the last two frames. */
+  uint64_t m_dt = 0;
   uint64_t m_warm_start = 0;
   uint64_t m_last_change = 0;
   uint64_t m_last_infer = 0;
@@ -168,6 +194,13 @@ private:
   /* Oldest frame sent for inference that was not reported back yet. */
   bool m_unacked = false;
   uint64_t m_unacked_since = 0;
+
+  /* Consecutive reports with the same number of objects, all of them where
+   * change is looked for, and that number. */
+  uint32_t m_static_acks = 0;
+  uint32_t m_static_count = 0;
+  /* Reports of frames up to this one do not count. */
+  uint64_t m_static_from = 0;
 };
 
 const char *state_name (State s);

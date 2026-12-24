@@ -80,7 +80,7 @@ decision_hash (const StateConfig & cfg)
       t += 30 + next (8);
       while (!pending.empty () && pending.front ().due <= t) {
         const Pending & p = pending.front ();
-        s.report (p.epoch, p.t_ms, p.inferred, p.objects);
+        s.report (p.epoch, p.t_ms, p.inferred, p.objects, 0);
         pending.pop_front ();
       }
       FrameResult r = result (0, 0);
@@ -109,6 +109,75 @@ decision_hash (const StateConfig & cfg)
   }
   return hash;
 }
+
+/* A source with objects, driven frame by frame. Inferred frames are reported
+ * back `lag` frames later, just before the decision of the frame. */
+struct Scene
+{
+  static const uint64_t dt = 40;
+
+  struct Pending
+  {
+    uint64_t frame, t_ms;
+    uint32_t epoch, objects, blind;
+  };
+  StateConfig cfg;
+  SourceState s;
+  std::deque<Pending> pending;
+  uint64_t frame = 0;
+  uint64_t lag = 2;
+  uint32_t objects = 1, blind = 0;
+  /* Reports are lost while set. */
+  bool lost = false;
+  uint64_t last_infer = 0;
+
+  explicit Scene (uint32_t interval)
+  {
+    cfg.feedback = true;
+    cfg.static_interval = interval;
+  }
+  uint64_t t () const { return frame * dt; }
+
+  Decision step (uint32_t changed = 0, uint32_t raw = 0)
+  {
+    frame++;
+    while (!pending.empty () && pending.front ().frame + lag <= frame) {
+      const Pending & p = pending.front ();
+      s.report (p.epoch, p.t_ms, true, p.objects, p.blind);
+      pending.pop_front ();
+    }
+    const FrameResult r = result (changed, raw);
+    s.prepare (cfg, t ());
+    const Decision d = s.update (cfg, &r);
+    if (d.reason == Reason::STATIC_OBJECT)
+      CHECK (!d.infer && d.state == State::ACTIVE && !d.wake);
+    if (d.infer) {
+      last_infer = t ();
+      if (!lost)
+        pending.push_back ({ frame, t (), s.epoch (), objects, blind });
+    }
+    return d;
+  }
+
+  /* Steps until the first skipped frame, or for `limit` frames; returns the
+   * number of frames inferred before it. */
+  uint64_t until_skip (uint64_t limit)
+  {
+    uint64_t n = 0;
+    while (n < limit && step ().infer)
+      n++;
+    return n;
+  }
+
+  /* Counts the frames inferred out of the next n. */
+  uint64_t inferred (uint64_t n)
+  {
+    uint64_t count = 0;
+    while (n--)
+      count += step ().infer;
+    return count;
+  }
+};
 
 int
 main ()
@@ -259,7 +328,7 @@ main ()
       while (!pending.empty () && pending.front () + lag <= now_ms) {
         const uint64_t ft = pending.front ();
         pending.pop_front ();
-        f.report (f.epoch (), ft, true, ft < 30000 ? 1 : 0);
+        f.report (f.epoch (), ft, true, ft < 30000 ? 1 : 0, 0);
         if (ft < 30000)
           last_object_frame = ft;
       }
@@ -295,7 +364,7 @@ main ()
         pending.push_back (tt);
     }
     CHECK (hb != 0);
-    f.report (f.epoch (), hb, true, 2);
+    f.report (f.epoch (), hb, true, 2, 0);
     f.prepare (fb, tt);
     dd = f.update (fb, &still);
     CHECK (dd.infer && dd.reason == Reason::OBJECT && dd.wake);
@@ -310,9 +379,9 @@ main ()
     for (tt = 0; tt < 20000; tt += dt) {
       g.prepare (fb, tt);
       dd = g.update (fb, &still);
-      g.report (old_epoch, tt, true, 5);
+      g.report (old_epoch, tt, true, 5, 0);
       if (dd.infer)
-        g.report (g.epoch (), tt, true, 0);
+        g.report (g.epoch (), tt, true, 0, 0);
     }
     CHECK (g.state () == State::IDLE);
   }
@@ -342,7 +411,7 @@ main ()
     for (tt = 0; tt < 60000; tt += dt) {
       h.prepare (fb, tt);
       dd = h.update (fb, &still);
-      h.report (h.epoch (), tt, false, 0);
+      h.report (h.epoch (), tt, false, 0, 0);
       if (!dd.infer)
         skipped++;
     }
@@ -353,7 +422,7 @@ main ()
       h.prepare (fb, tt);
       dd = h.update (fb, &still);
       if (dd.infer)
-        h.report (h.epoch (), tt, true, 0);
+        h.report (h.epoch (), tt, true, 0, 0);
     }
     CHECK (h.state () == State::IDLE);
 
@@ -363,7 +432,7 @@ main ()
       k.prepare (fb, tt);
       dd = k.update (fb, &still);
       if (dd.infer && (tt / dt) % 2 == 0)
-        k.report (k.epoch (), tt, true, 0);
+        k.report (k.epoch (), tt, true, 0, 0);
       CHECK (dd.reason != Reason::FAILSAFE);
     }
     CHECK (k.state () == State::IDLE);
@@ -386,7 +455,7 @@ main ()
         h.prepare (c, tt);
         Decision dd = h.update (c, motion ? &moving : &still);
         if (dd.infer && ack)
-          h.report (h.epoch (), tt, true, 0);
+          h.report (h.epoch (), tt, true, 0, 0);
         CHECK (dd.reason != Reason::FAILSAFE);
         if (dd.infer && tt >= after) {
           if (dd.reason == Reason::HEARTBEAT && last != 0)
@@ -443,7 +512,7 @@ main ()
       h.prepare (both, tt);
       Decision dd = h.update (both, &still);
       if (dd.infer)
-        h.report (h.epoch (), tt, true, 0);
+        h.report (h.epoch (), tt, true, 0, 0);
       if (dd.state == State::IDLE)
         CHECK (h.heartbeat_ms (both) >= 2000 && h.heartbeat_ms (both) <= 60000);
     }
@@ -465,7 +534,7 @@ main ()
         last = tt;
         n++;
       } else if (dd.infer) {
-        lag.report (lag.epoch (), tt, true, 0);
+        lag.report (lag.epoch (), tt, true, 0, 0);
       }
     }
     CHECK (n >= 10 && longest == 10000);
@@ -481,6 +550,196 @@ main ()
     CHECK (decision_hash (plain) == 0x030cae57f57ef63aull);
     CHECK (decision_hash (fb) == 0xb3a62c45473142b0ull);
     CHECK (decision_hash (adaptive) == 0x43be578d03da4578ull);
+  }
+
+  /* ---- Static objects: frames skipped while nothing moves. ---- */
+  {
+    /* The delay alone changes nothing, nor does the interval without
+     * feedback: the hashes are those above. */
+    StateConfig plain, fb;
+    fb.feedback = true;
+    fb.static_delay_ms = 500;
+    CHECK (decision_hash (fb) == 0xb3a62c45473142b0ull);
+    plain.static_interval = 4;
+    CHECK (decision_hash (plain) == 0x030cae57f57ef63aull);
+    fb.static_interval = 4;
+    CHECK (decision_hash (fb) != 0xb3a62c45473142b0ull);
+  }
+  {
+    /* Not before the delay: 3 s after the end of the warm-up, which counts
+     * as a change. Then one frame out of five, without going idle. */
+    Scene a (4);
+    a.until_skip (1000);
+    const uint64_t warm = a.cfg.warmup_ms + Scene::dt;
+    CHECK (a.t () >= warm + a.cfg.static_delay_ms);
+    CHECK (a.t () <= warm + a.cfg.static_delay_ms + Scene::dt);
+    CHECK (a.inferred (5000) == 1000);
+    CHECK (a.s.state () == State::ACTIVE);
+
+    /* hold-ms, when it is longer than the delay. */
+    Scene h (4);
+    h.cfg.hold_ms = 6000;
+    h.until_skip (1000);
+    CHECK (h.t () >= warm + 6000 && h.t () <= warm + 6000 + Scene::dt);
+
+    /* Off, or without feedback, never. */
+    Scene off (0), unlinked (4);
+    CHECK (off.inferred (1000) == 1000);
+    unlinked.cfg.feedback = false;
+    for (int i = 0; i < 1000; i++)
+      CHECK (unlinked.step ().reason != Reason::STATIC_OBJECT);
+  }
+  {
+    /* Not before eight reports agree: an idle source whose heartbeat finds
+     * an object, long after the last change. */
+    Scene a (4);
+    a.objects = 0;
+    a.lag = 1;
+    a.inferred (300);
+    CHECK (a.s.state () == State::IDLE);
+    a.objects = 1;
+    while (!a.step ().infer);
+    CHECK (a.until_skip (100) == 7);
+    CHECK (a.s.state () == State::ACTIVE);
+
+    /* One frame inferred without objects, or with another number of them,
+     * goes back to every frame until eight agree again. */
+    a.inferred (100);
+    for (uint32_t count : { 0u, 2u }) {
+      while (!a.step ().infer);
+      /* The frame just inferred is reported on the next one. */
+      a.pending.back ().objects = count;
+      CHECK (a.step ().infer);
+      CHECK (a.until_skip (100) == 7);
+      CHECK (a.inferred (100) == 20);
+    }
+
+    /* A lasting change of the number does not keep the source at the full
+     * rate. */
+    a.objects = 3;
+    a.inferred (50);
+    CHECK (a.inferred (100) == 20);
+
+    /* An object the change detector cannot follow does, for as long as it is
+     * there. */
+    a.blind = 1;
+    a.inferred (5);
+    CHECK (a.inferred (500) == 500);
+    a.blind = 0;
+    CHECK (a.until_skip (100) == 8);
+
+    /* After a change of the cells, reports of earlier frames that are still
+     * to come do not count. */
+    a.inferred (100);
+    a.blind = 1;
+    a.lag = 5;
+    a.inferred (50);
+    a.blind = 0;
+    a.inferred (5);
+    a.s.restart_static ();
+    CHECK (a.until_skip (100) == 7 + a.lag);
+  }
+  {
+    /* A single cell over threshold, confirmed or not, is inferred on that
+     * very frame, whatever its place in the interval. */
+    Scene a (8);
+    a.until_skip (1000);
+    for (uint64_t offset = 0; offset < 20; offset++) {
+      a.inferred (offset + 9);
+      while (a.step ().infer);
+      const Decision dd = a.step (0, 1);
+      CHECK (dd.infer && dd.reason == Reason::OBJECT);
+      /* Then a full interval again. */
+      CHECK (a.inferred (8) == 0);
+    }
+
+    /* A confirmed change is motion, and starts everything over. */
+    while (a.step ().infer);
+    Decision dd = a.step (a.cfg.min_cells, a.cfg.min_cells);
+    CHECK (dd.infer && dd.reason == Reason::MOTION);
+    const uint64_t moved = a.t ();
+    a.until_skip (1000);
+    CHECK (a.t () == moved + a.cfg.static_delay_ms);
+
+    /* So does a frame that cannot be analysed, except for the delay. */
+    a.inferred (100);
+    while (a.step ().infer);
+    a.frame++;
+    a.s.prepare (a.cfg, a.t ());
+    dd = a.s.update (a.cfg, nullptr);
+    CHECK (dd.infer && dd.reason == Reason::FAILSAFE);
+    a.last_infer = a.t ();
+    CHECK (a.until_skip (1000) >= 8);
+
+    /* And a scene-wide change goes through a warm-up. */
+    dd = a.step (3000, 6000);
+    CHECK (dd.infer && dd.reason == Reason::GLOBAL_CHANGE);
+    CHECK (a.until_skip (1000) * Scene::dt >=
+        a.cfg.warmup_ms + a.cfg.static_delay_ms);
+  }
+  {
+    /* Never more than the interval, nor max_gap, since the last inferred
+     * frame: a third of object-hold-ms, and one second. */
+    for (uint64_t hold : { 300u, 1200u, 3000u, 60000u })
+      for (uint32_t interval : { 1u, 2u, 8u, 60u }) {
+        Scene a (interval);
+        const uint64_t max_gap = std::min<uint64_t> (hold / 3, 1000);
+        uint32_t run = 0, longest = 0;
+
+        a.cfg.object_hold_ms = hold;
+        for (int i = 0; i < 3000; i++) {
+          if (a.step ().infer) {
+            run = 0;
+            continue;
+          }
+          longest = std::max (longest, ++run);
+          CHECK (a.t () - a.last_infer < max_gap);
+        }
+        CHECK (longest == std::min<uint64_t> (interval,
+                (max_gap - 1) / Scene::dt));
+        CHECK (a.s.state () == State::ACTIVE);
+      }
+  }
+  {
+    /* An inferred frame that does not come back within two intervals ends
+     * the skipping. */
+    Scene a (4);
+    a.until_skip (1000);
+    a.inferred (100);
+    while (!a.step ().infer);
+    a.pending.clear ();
+    a.lost = true;
+    const uint64_t since = a.t ();
+    while (a.t () < since + 1000) {
+      const Decision dd = a.step ();
+      if (a.t () > since + 2 * 5 * Scene::dt)
+        CHECK (dd.infer && dd.reason == Reason::OBJECT);
+    }
+    /* Still nothing: the existing rule takes over, and nothing sleeps. */
+    CHECK (a.inferred (500) == 500);
+    CHECK (a.step ().reason == Reason::FAILSAFE);
+    /* Reports resume. */
+    a.lost = false;
+    a.inferred (100);
+    CHECK (a.inferred (100) == 20);
+
+    /* The object leaves without a trace: the first empty result ends the
+     * skipping, and the source goes idle after object-hold-ms as usual. */
+    while (!a.step ().infer);
+    a.objects = 0;
+    const uint64_t seen = a.t ();
+    uint64_t emptied = 0;
+    Decision dd = a.step ();
+    while (dd.state == State::ACTIVE && a.t () < seen + 20000) {
+      if (dd.infer && !emptied)
+        emptied = a.t ();
+      if (emptied && a.t () >= emptied + a.lag * Scene::dt)
+        CHECK (dd.infer);
+      dd = a.step ();
+    }
+    CHECK (dd.state == State::IDLE && dd.reason == Reason::NO_CHANGE);
+    CHECK (a.t () >= seen + a.cfg.object_hold_ms);
+    CHECK (a.t () <= seen + a.cfg.object_hold_ms + 10 * Scene::dt);
   }
 
   std::printf ("test_evi_state: %s\n", g_fail ? "FAILED" : "PASSED");
