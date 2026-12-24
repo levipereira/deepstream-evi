@@ -56,6 +56,12 @@ ELEMENT_METRICS = (
      "Mean time per batch in the gate, in microseconds"),
     ("gate-us-max", "evi_gate_microseconds_max", "gauge",
      "Longest time of a batch in the gate, in microseconds"),
+    ("infer-latency-ms-avg", "evi_element_infer_latency_milliseconds_avg",
+     "gauge", "Mean time of an inferred frame from the gate to nvdseviungate, "
+     "in milliseconds; 0 while none was measured"),
+    ("infer-latency-ms-max", "evi_element_infer_latency_milliseconds_max",
+     "gauge", "Longest time of an inferred frame from the gate to "
+     "nvdseviungate, in milliseconds"),
 )
 
 
@@ -170,6 +176,16 @@ class EviMetrics:
                "Frames inferred in periods that ended with no object",
                ((labels, v)
                 for labels, _f, v in per_source("frames-infer-empty")))
+        family("evi_infer_latency_milliseconds_avg", "gauge",
+               "Mean time of an inferred frame of the source from the gate "
+               "to nvdseviungate; 0 while none was measured",
+               ((labels, v)
+                for labels, _f, v in per_source("infer-latency-ms-avg")))
+        family("evi_infer_latency_milliseconds_max", "gauge",
+               "Longest time of an inferred frame of the source from the "
+               "gate to nvdseviungate",
+               ((labels, v)
+                for labels, _f, v in per_source("infer-latency-ms-max")))
         family("evi_heartbeat_seconds", "gauge",
                "Heartbeat interval in effect for the source",
                ((labels, v / 1000.0)

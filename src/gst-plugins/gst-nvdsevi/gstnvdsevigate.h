@@ -46,6 +46,15 @@ G_BEGIN_DECLS
 typedef struct _GstNvDsEviGate GstNvDsEviGate;
 typedef struct _GstNvDsEviGateClass GstNvDsEviGateClass;
 
+/** Time inferred frames took from the decision of the gate to the ungate
+ * element, in microseconds. */
+typedef struct
+{
+  guint64 frames;
+  gdouble us_sum;
+  gdouble us_max;
+} GstNvDsEviLatency;
+
 /** Counters exported through the "stats" property and bus message. */
 typedef struct
 {
@@ -64,6 +73,7 @@ typedef struct
   guint64 global_changes;
   gdouble gate_us_sum;
   gdouble gate_us_max;
+  GstNvDsEviLatency infer_latency;
 } GstNvDsEviGateStats;
 
 #define GST_NVDSEVI_NUM_REASONS 10
@@ -96,6 +106,7 @@ typedef struct
   guint64 active_periods_empty;
   /** Frames inferred in periods that ended with no object detected. */
   guint64 frames_infer_empty;
+  GstNvDsEviLatency infer_latency;
   /* Current period of activity. */
   gboolean active;
   guint64 active_since_ms;

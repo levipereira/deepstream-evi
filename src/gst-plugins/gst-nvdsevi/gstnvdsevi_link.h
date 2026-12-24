@@ -55,6 +55,10 @@ struct GstNvDsEviReport
   /** Of the objects, those with less than half of their box over analysed
    * cells: the gate may not see them move. */
   guint blind_objects;
+  /** Time from the decision of the gate to the arrival at the ungate element,
+   * in microseconds; -1 if the frame was not inferred or the system clock was
+   * set back meanwhile. */
+  gint64 latency_us;
 };
 
 /** Cells of a source that are not in an excluded area. */
@@ -85,6 +89,17 @@ struct GstNvDsEviLink
 };
 
 typedef std::shared_ptr<GstNvDsEviLink> GstNvDsEviLinkPtr;
+
+/**
+ * System time in milliseconds, for NvDsEviMeta.decide_system_time. The clock
+ * and the format are those of nvds_set_input_system_timestamp(), whose own
+ * function to read the clock is not in a public header.
+ */
+static inline gdouble
+gst_nvdsevi_system_time_ms (void)
+{
+  return g_get_real_time () / 1000.0;
+}
 
 /**
  * Sends the link query downstream from @a srcpad.

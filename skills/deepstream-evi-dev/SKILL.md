@@ -91,6 +91,8 @@ tested with CUDA alone.
    copy function is silently dropped by `nvstreamdemux` and `nvdsmetamux`.
 9. **Time comes from the stream** (`frame_meta->buf_pts`), not from the wall
    clock, so results are the same at any playback speed.
+   `NvDsEviMeta.decide_system_time` is system time, for the latency statistics
+   only: no decision may depend on it.
 10. **Only excluded areas, no areas of interest.** The whole frame is
     analysed except the `exclude-<label>` polygons, so a mistake in the
     configuration costs inference, never detections. Excluded areas limit

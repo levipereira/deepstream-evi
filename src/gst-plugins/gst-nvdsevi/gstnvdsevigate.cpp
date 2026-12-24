@@ -370,7 +370,8 @@ gst_nvdsevigate_class_init (GstNvDsEviGateClass * klass)
       g_param_spec_boolean ("source-stats", "Statistics per source",
           "Post an \"nvdsevi-source-stats\" element message for every source "
           "each stats-interval seconds: frames by decision and by reason, "
-          "time in each state and wake events", FALSE, rw_playing));
+          "time in each state, wake events and inference latency", FALSE,
+          rw_playing));
 
   g_object_class_install_property (gobject_class, PROP_ACTIVITY_EVENTS,
       g_param_spec_boolean ("activity-events", "Activity events",
@@ -385,7 +386,8 @@ gst_nvdsevigate_class_init (GstNvDsEviGateClass * klass)
           "batches-shared, "
           "reports, config-reloads, linked, wake-events, global-changes, "
           "gate-us-avg, "
-          "gate-us-max", GST_TYPE_STRUCTURE,
+          "gate-us-max, infer-latency-ms-avg, infer-latency-ms-max",
+          GST_TYPE_STRUCTURE,
           (GParamFlags) (G_PARAM_READABLE | G_PARAM_STATIC_STRINGS)));
 
   /**
@@ -505,6 +507,21 @@ gst_nvdsevigate_finalize (GObject * object)
   G_OBJECT_CLASS (parent_class)->finalize (object);
 }
 
+static void
+gst_nvdsevigate_add_latency (GstNvDsEviLatency * latency, gint64 us)
+{
+  latency->frames++;
+  latency->us_sum += (gdouble) us;
+  latency->us_max = MAX (latency->us_max, (gdouble) us);
+}
+
+/* 0 while no inferred frame came back, e.g. without nvdseviungate. */
+static gdouble
+gst_nvdsevigate_latency_ms_avg (const GstNvDsEviLatency * latency)
+{
+  return latency->frames ? latency->us_sum / latency->frames / 1000.0 : 0.0;
+}
+
 static GstStructure *
 gst_nvdsevigate_stats_structure (GstNvDsEviGate * self)
 {
@@ -528,7 +545,11 @@ gst_nvdsevigate_stats_structure (GstNvDsEviGate * self)
       "global-changes", G_TYPE_UINT64, s->global_changes,
       "gate-us-avg", G_TYPE_DOUBLE,
       s->batches ? s->gate_us_sum / s->batches : 0.0,
-      "gate-us-max", G_TYPE_DOUBLE, s->gate_us_max, NULL);
+      "gate-us-max", G_TYPE_DOUBLE, s->gate_us_max,
+      "infer-latency-ms-avg", G_TYPE_DOUBLE,
+      gst_nvdsevigate_latency_ms_avg (&s->infer_latency),
+      "infer-latency-ms-max", G_TYPE_DOUBLE,
+      s->infer_latency.us_max / 1000.0, NULL);
 }
 
 /* Field names of the reasons and states, in the order of NvDsEviReason and
@@ -559,6 +580,10 @@ gst_nvdsevigate_source_stats_structure (GstNvDsEviGate * self, guint pad_index,
       "active-periods", G_TYPE_UINT64, s->active_periods,
       "active-periods-empty", G_TYPE_UINT64, s->active_periods_empty,
       "frames-infer-empty", G_TYPE_UINT64, s->frames_infer_empty,
+      "infer-latency-ms-avg", G_TYPE_DOUBLE,
+      gst_nvdsevigate_latency_ms_avg (&s->infer_latency),
+      "infer-latency-ms-max", G_TYPE_DOUBLE,
+      s->infer_latency.us_max / 1000.0,
       "epoch", G_TYPE_UINT, s->epoch, NULL);
 
   for (guint i = 0; i < GST_NVDSEVI_NUM_REASONS; i++) {
@@ -1082,7 +1107,8 @@ static NvDsEviMeta *
 gst_nvdsevigate_attach_meta (GstNvDsEviGate * self, NvDsBatchMeta * batch_meta,
     NvDsFrameMeta * frame_meta, const evi::Decision & d,
     const evi::FrameResult * r, guint64 frames_since_infer, guint64 sequence,
-    guint epoch, guint64 timestamp_ms, guint width, guint height)
+    guint epoch, guint64 timestamp_ms, gdouble decide_system_time, guint width,
+    guint height)
 {
   NvDsEviMeta *meta = (NvDsEviMeta *) g_malloc0 (sizeof (NvDsEviMeta));
   NvDsUserMeta *user_meta = nvds_acquire_user_meta_from_pool (batch_meta);
@@ -1096,6 +1122,7 @@ gst_nvdsevigate_attach_meta (GstNvDsEviGate * self, NvDsBatchMeta * batch_meta,
   meta->sequence = sequence;
   meta->epoch = epoch;
   meta->timestamp_ms = timestamp_ms;
+  meta->decide_system_time = decide_system_time;
   if (r) {
     meta->changed_cells = r->changed_cells;
     meta->raw_cells = r->raw_cells;
@@ -1323,6 +1350,7 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
   std::vector<guint> pad_indexes;
   gboolean core_ok = TRUE;
   gint64 t0, now;
+  gdouble decide_ms;
   guint n = 0;
 
   if (self->reload_config)
@@ -1376,13 +1404,19 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
     }
     for (const GstNvDsEviReport & report : *self->reports) {
       auto it = self->sources->find (report.source);
+      auto ps = self->per_source->find (report.source);
+
       if (it != self->sources->end ())
         it->second.report (report.epoch, report.t_ms, report.inferred,
             report.objects, report.blind_objects);
-      if (report.objects > 0) {
-        auto ps = self->per_source->find (report.source);
+      if (report.objects > 0 && ps != self->per_source->end ())
+        ps->second.period_objects = TRUE;
+      if (report.latency_us >= 0) {
+        gst_nvdsevigate_add_latency (&self->stats.infer_latency,
+            report.latency_us);
         if (ps != self->per_source->end ())
-          ps->second.period_objects = TRUE;
+          gst_nvdsevigate_add_latency (&ps->second.infer_latency,
+              report.latency_us);
       }
     }
     self->stats.reports += self->reports->size ();
@@ -1490,6 +1524,7 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
   }
 
   /* Pass 2: decide and attach the metadata. */
+  decide_ms = gst_nvdsevi_system_time_ms ();
   n = 0;
   self->infer_flags->clear ();
   self->metas->clear ();
@@ -1519,7 +1554,8 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
         frame_meta, d, r,
         index == INDEX_DISABLED ? 0 : state.frames_since_infer (),
         index == INDEX_DISABLED ? 0 : state.sequence (), state.epoch (),
-        state.now (), index >= 0 ? (*self->inputs)[index].width : 0,
+        state.now (), decide_ms,
+        index >= 0 ? (*self->inputs)[index].width : 0,
         index >= 0 ? (*self->inputs)[index].height : 0);
     self->infer_flags->push_back (d.infer);
     pad_indexes.push_back (frame_meta->pad_index);

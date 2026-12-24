@@ -253,6 +253,11 @@ struct Result
   guint ends_with_objects = 0;
   guint64 periods_empty[MAX_SOURCES] = { 0 };
   guint64 infer_empty[MAX_SOURCES] = { 0 };
+  gdouble latency_avg[MAX_SOURCES] = { 0 };
+  gdouble latency_max[MAX_SOURCES] = { 0 };
+  /* Over all sources, from the stats property. */
+  gdouble gate_latency_avg = -1;
+  gdouble gate_latency_max = -1;
   guint64 gate_frames_gated = 0;
   guint64 gate_batches_compacted = 0;
   gboolean gate_linked = FALSE;
@@ -322,6 +327,10 @@ run (const std::string & desc, bool has_ungate, Result * r)
           &r->periods_empty[source]);
       gst_structure_get_uint64 (st, "frames-infer-empty",
           &r->infer_empty[source]);
+      gst_structure_get_double (st, "infer-latency-ms-avg",
+          &r->latency_avg[source]);
+      gst_structure_get_double (st, "infer-latency-ms-max",
+          &r->latency_max[source]);
     }
     gst_message_unref (msg);
   }
@@ -347,6 +356,10 @@ run (const std::string & desc, bool has_ungate, Result * r)
       &r->gate_batches_compacted);
   gst_structure_get_uint64 (stats, "batches-shared", &r->gate_batches_shared);
   gst_structure_get_boolean (stats, "linked", &r->gate_linked);
+  gst_structure_get_double (stats, "infer-latency-ms-avg",
+      &r->gate_latency_avg);
+  gst_structure_get_double (stats, "infer-latency-ms-max",
+      &r->gate_latency_max);
   gst_structure_free (stats);
   if (has_ungate) {
     GstElement *ungate = gst_bin_get_by_name (GST_BIN (pipeline), "ungate");
@@ -381,9 +394,10 @@ print (const char *name, const Result & r, guint sources)
         r.c.reason[s][NVDS_EVI_REASON_FAILSAFE]);
   std::printf ("  gate: linked=%d frames-gated=%" G_GUINT64_FORMAT
       " batches-compacted=%" G_GUINT64_FORMAT " | ungate: restored=%"
-      G_GUINT64_FORMAT " violations=%" G_GUINT64_FORMAT "\n", r.gate_linked,
+      G_GUINT64_FORMAT " violations=%" G_GUINT64_FORMAT
+      " | infer-latency-ms: avg=%.2f max=%.2f\n", r.gate_linked,
       r.gate_frames_gated, r.gate_batches_compacted, r.ungate_restored,
-      r.ungate_violations);
+      r.ungate_violations, r.gate_latency_avg, r.gate_latency_max);
   std::printf ("  integrity: missing-meta=%u out-of-order=%u wrong-surface=%u "
       "bad-layout=%u infer-mismatch=%u unmatched-entries=%zu\n",
       r.c.missing_meta, r.c.out_of_order, r.c.wrong_surface, r.c.bad_layout,
@@ -474,6 +488,16 @@ main (int argc, char **argv)
     }
     CHECK (r.activity_starts[1] == 1 && r.activity_ends[1] == 0);
     CHECK (r.periods_empty[1] == 0 && r.ends_with_objects == 0);
+    /* Every source had inferred frames; the maximum over all sources is that
+     * of one of them. */
+    gdouble longest = 0;
+    for (guint s = 0; s < 4; s++) {
+      std::printf ("  source %u: infer-latency-ms avg=%.2f max=%.2f\n", s,
+          r.latency_avg[s], r.latency_max[s]);
+      CHECK (r.latency_avg[s] > 0 && r.latency_max[s] >= r.latency_avg[s]);
+      longest = std::max (longest, r.latency_max[s]);
+    }
+    CHECK (r.gate_latency_avg > 0 && r.gate_latency_max >= longest);
   }
 
   /* 2. Parked vehicles: a motionless picture with detectable objects. */
@@ -499,6 +523,7 @@ main (int argc, char **argv)
     CHECK (measured.c.frames[0] == 900 && measured.c.skip[0] > 600);
     /* Without the ungate element nothing is hidden: all frames inferred. */
     CHECK (measured.gate_frames_gated == 0);
+    CHECK (measured.gate_latency_avg == 0 && measured.gate_latency_max == 0);
     CHECK (measured.c.with_objects[0] > 850);
   }
 

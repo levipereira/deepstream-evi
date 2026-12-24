@@ -47,7 +47,7 @@ extern "C"
     (nvds_get_user_meta_type ((gchar *) "NVDSEVI.FRAME.META"))
 
 /** Version of the NvDsEviMeta layout. */
-#define NVDS_EVI_META_VERSION 3
+#define NVDS_EVI_META_VERSION 4
 
 /** State of a source in the Adaptive EVI gate. */
 typedef enum
@@ -142,6 +142,9 @@ typedef struct
   guint heartbeat_ms;
   /** Start or end of a period of activity on this frame. */
   NvDsEviEvent event;
+  /** System time at which the gate decided the frame, in milliseconds; the
+   * clock and the format of in_system_timestamp in nvds_latency_meta.h. */
+  gdouble decide_system_time;
 } NvDsEviMeta;
 
 /**

@@ -27,6 +27,11 @@ way.
 - Stream lifecycle events sent downstream by the mux: `GST_NVEVENT_PAD_ADDED`,
   `PAD_DELETED`, `STREAM_EOS`, `STREAM_RESET` (`gst-nvevent.h`), each carrying
   the source id.
+- The timestamps of `nvds_latency_meta.h` are `gettimeofday()` in
+  milliseconds, as a double (`nvds_get_current_system_timestamp` in
+  `gstnvdsmeta_latency_measurement.c`, not in a public header), and exist only
+  with `NVDS_ENABLE_LATENCY_MEASUREMENT` set. `gst_nvdsevi_system_time_ms`
+  reads the same clock. *(read, not run)*
 
 ## NVMM memory
 

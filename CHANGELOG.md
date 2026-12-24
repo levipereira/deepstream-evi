@@ -59,10 +59,16 @@ properties, configuration keys and metadata may change between minor versions.
   file; `configs/config_nvdsevi.yml` is the sample. The plugin now links
   yaml-cpp, which the DeepStream containers have.
 - `make check-config`: test of the configuration file parser, without a GPU.
+- Inference latency: `infer-latency-ms-avg` and `infer-latency-ms-max` in
+  `nvdsevi-source-stats`, and over all sources in `nvdsevi-stats` and the
+  `stats` property. It is the time an inferred frame took from the decision of
+  the gate to `nvdseviungate`. The metadata has the time of the decision,
+  `decide_system_time`.
 
 ### Changed
-- `NvDsEviMeta` is version 3: `heartbeat_ms` and `event` were added at the
-  end. Code built against version 2 reads the fields it knows unchanged.
+- `NvDsEviMeta` is version 4: `heartbeat_ms` and `event` (version 3) and
+  `decide_system_time` (version 4) were added at the end. Code built against
+  an earlier version reads the fields it knows unchanged.
 - For a source with `exclusion-as-exit`, `nvdseviungate` marks as inferred and
   empty only the frames skipped while the source is idle, not every frame that
   was not inferred. The two were the same until `static-object-interval`.

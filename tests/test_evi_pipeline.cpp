@@ -74,7 +74,8 @@ probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
         (meta->total_cells == 0 && meta->reason != NVDS_EVI_REASON_DISABLED) ||
         (!meta->infer && meta->reason != NVDS_EVI_REASON_NO_CHANGE) ||
         (meta->infer && meta->reason == NVDS_EVI_REASON_NO_CHANGE) ||
-        (meta->reason == NVDS_EVI_REASON_MOTION && meta->change_width <= 0))
+        (meta->reason == NVDS_EVI_REASON_MOTION && meta->change_width <= 0) ||
+        meta->decide_system_time <= 0)
       c->bad++;
     if (meta->infer)
       c->infer[s]++;
@@ -276,6 +277,12 @@ main (int argc, char **argv)
         gst_structure_get_uint64 (st, "active-periods-empty", &empty);
         /* Without nvdseviungate no period is known to be empty. */
         CHECK (periods == (pad_index == 0 ? 1u : 0u) && empty == 0);
+        /* Nor is any frame reported back. */
+        gdouble latency_avg = 9, latency_max = 9;
+        CHECK (gst_structure_get_double (st, "infer-latency-ms-avg",
+                &latency_avg) && latency_avg == 0);
+        CHECK (gst_structure_get_double (st, "infer-latency-ms-max",
+                &latency_max) && latency_max == 0);
         if (pad_index == 0)
           CHECK (idle > 10000 && skip > NUM_FRAMES / 2 && heartbeats == 3 &&
               hb_ms == 10000);

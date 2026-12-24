@@ -400,7 +400,8 @@ while playing, and take effect on the next buffer. See
 `frames-skip`, `frames-gated` (really hidden from the detector),
 `batches-compacted`, `batches-shared` (see [Limitations](#limitations)),
 `frames-failsafe`, `frames-disabled`, `reports`, `linked`, `wake-events`,
-`global-changes`, `gate-us-avg` and `gate-us-max`.
+`global-changes`, `gate-us-avg`, `gate-us-max`, `infer-latency-ms-avg` and
+`infer-latency-ms-max` (over all sources; see the table below).
 
 With `source-stats=1` each source gets an `nvdsevi-source-stats` message of
 its own, for a dashboard or for tuning thresholds and excluded areas camera
@@ -416,6 +417,11 @@ by camera. All counters are since the element started:
 | `state`, `epoch` | State on the last frame (0 warm-up, 1 active, 2 idle) and life of the source |
 | `heartbeat-ms` | Heartbeat interval in effect on the last frame |
 | `active-periods`, `active-periods-empty`, `frames-infer-empty` | Periods of activity that ended; those that ended with no object detected, and the frames inferred in them: the cost of waking up for nothing (the last two need `nvdseviungate`) |
+| `infer-latency-ms-avg`, `infer-latency-ms-max` | Time of an inferred frame from the decision of the gate to its arrival at `nvdseviungate`: the inference element, its queue and whatever else is between the two EVI elements. 0 while no inferred frame came back; frames of a source with `enable=0` are not measured (needs `nvdseviungate`) |
+
+The latency is measured with the system clock, as the component latency of
+DeepStream is: a clock that is set forward while a frame is in the detector
+shows up in the maximum.
 
 With `activity-events=1` (or the `[source-N]` key of the same name) the gate
 posts an `nvdsevi-activity` message on the frame where a source stops being
@@ -443,7 +449,8 @@ rest follows on the next buffers.
 
 `scripts/evi_metrics.py` turns both messages into Prometheus metrics
 (`evi_frames_total{source_id,reason}`, `evi_state_seconds_total{source_id,state}`,
-`evi_wake_events_total{source_id,reason}` and others). It is a module with no
+`evi_wake_events_total{source_id,reason}`,
+`evi_infer_latency_milliseconds_avg{source_id}` and others). It is a module with no
 dependencies that an application imports and feeds with the bus messages; its
 docstring has the three lines needed. The metrics endpoint of DeepStream
 itself (`/api/v1/metrics` of `nvmultiurisrcbin`) has a fixed set of metrics
@@ -722,6 +729,11 @@ if (evi && !evi->infer) {
 | `sequence`, `epoch`, `timestamp_ms` | Per-source frame counter, life of the source in the gate, and stream time of the frame |
 | `heartbeat_ms` | Heartbeat interval in effect for the source |
 | `event` | `NVDS_EVI_EVENT_ACTIVITY_START` or `NVDS_EVI_EVENT_ACTIVITY_END` on the frame where the source stops or starts being idle; otherwise `NVDS_EVI_EVENT_NONE` |
+| `decide_system_time` | System time of the decision in milliseconds, in the format of the DeepStream latency metadata (`in_system_timestamp`) |
+
+`version` is `NVDS_EVI_META_VERSION`, 4 at present. New fields are added at
+the end, so code built against an earlier version keeps reading the fields it
+knows.
 
 ## Trackers
 

@@ -395,6 +395,7 @@ gst_nvdseviungate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
   GstMapInfo map;
   NvBufSurface *surf;
   NvDsBatchMeta *batch_meta;
+  gdouble arrival_ms;
 
   batch_meta = gst_buffer_get_nvds_batch_meta (inbuf);
   if (batch_meta == NULL) {
@@ -408,6 +409,7 @@ gst_nvdseviungate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
     return GST_FLOW_ERROR;
   }
   surf = (NvBufSurface *) map.data;
+  arrival_ms = gst_nvdsevi_system_time_ms ();
 
   nvds_set_input_system_timestamp (inbuf, GST_ELEMENT_NAME (self));
   g_mutex_lock (&self->lock);
@@ -460,6 +462,10 @@ gst_nvdseviungate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
     report.blind_objects = 0;
     report.objects = report.inferred ? gst_nvdseviungate_count_objects (self,
         frame_meta, zones, &report.blind_objects) : 0;
+    report.latency_us = -1;
+    if (report.inferred && arrival_ms >= meta->decide_system_time)
+      report.latency_us =
+          (gint64) ((arrival_ms - meta->decide_system_time) * 1000.0);
     self->reports->push_back (report);
 
     if (report.inferred)
