@@ -186,7 +186,10 @@ evi_decide_kernel (const DevFrame * frames, const uint16_t * means,
   }
 
   /* Pass 1: histogram of per-cell differences, in grey levels. */
+  const bool zone_only = (f.flags & kFrameOffsetZoneOnly) != 0;
   for (uint32_t i = tid; i < ncells; i += blockDim.x) {
+    if (zone_only && !zone[i])
+      continue;
     int d = (int) ((uint32_t) cur[i] << 12) - (int) bg[i];
     int level = d >> 16;
     level = max (-255, min (255, level));
@@ -195,11 +198,12 @@ evi_decide_kernel (const DevFrame * frames, const uint16_t * means,
   __syncthreads ();
 
   if (tid == 0) {
-    const uint32_t half = (ncells + 1) / 2;
+    const uint32_t half = ((zone_only ? s_zone : ncells) + 1) / 2;
     uint32_t acc = 0;
     for (int b = 0; b < kHistBins; b++) {
       acc += (uint32_t) s_hist[b];
-      if (acc >= half) {
+      /* half is 0 when no cell is counted: the offset stays 0. */
+      if (acc && acc >= half) {
         s_offset = b - 255;
         break;
       }

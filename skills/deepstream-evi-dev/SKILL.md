@@ -106,7 +106,9 @@ tested with CUDA alone.
     `threshold`, `noise-factor`, `enable` and excluded areas can be set in a
     `[source-N]` group; a new tuning setting must be added to the element
     property, to `source_keys` in the parser and to the README tables.
-    Settings that size GPU memory or the kernel launch stay element-wide.
+    Settings that size GPU memory or the kernel launch stay element-wide, and
+   so does `offset-exclude-masked`, an experiment: it must stay off by
+   default and bit-identical when off.
 12. **`static-object-interval` is the only case where a source with objects
     skips frames.** It is off by default and must stay so; off, the decisions
     are pinned by the hashes in `tests/test_evi_state.cpp`. Every doubt (a

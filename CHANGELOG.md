@@ -66,6 +66,11 @@ properties, configuration keys and metadata may change between minor versions.
   `decide_system_time`.
 - Mean brightness of the analysed part of each frame: `brightness` in
   `NvDsEviMeta` and, for the last frame, in `nvdsevi-source-stats`.
+- `offset-exclude-masked`, experimental and off by default: the brightness
+  shift removed before looking for changes is measured outside the excluded
+  areas only, so that a large and busy excluded area does not move it. With
+  a small area left to analyse, an object that covers more than half of it
+  can be taken for a brightness shift.
 
 ### Changed
 - `NvDsEviMeta` is version 4: `heartbeat_ms` and `event` (version 3), and

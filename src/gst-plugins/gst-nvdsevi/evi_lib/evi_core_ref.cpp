@@ -169,19 +169,23 @@ private:
     }
 
     /* Global illumination offset: median of the per-cell differences. */
+    const bool zone_only = (in.flags & kFrameOffsetZoneOnly) != 0;
     uint32_t hist[511];
     std::memset (hist, 0, sizeof (hist));
     for (uint32_t i = 0; i < ncells; i++) {
+      if (zone_only && !s.zone[i])
+        continue;
       int32_t d = (int32_t) cur[i] - (int32_t) s.bg[i];
       int32_t level = d >> 16;
       level = std::max (-255, std::min (255, level));
       hist[level + 255]++;
     }
-    uint32_t half = (ncells + 1) / 2, acc = 0;
+    uint32_t half = ((zone_only ? r.zone_cells : ncells) + 1) / 2, acc = 0;
     int32_t offset = 0;
     for (int32_t b = 0; b < 511; b++) {
       acc += hist[b];
-      if (acc >= half) {
+      /* half is 0 when no cell is counted: the offset stays 0. */
+      if (acc && acc >= half) {
         offset = b - 255;
         break;
       }

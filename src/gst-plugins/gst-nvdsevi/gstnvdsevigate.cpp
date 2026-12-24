@@ -85,7 +85,8 @@ enum
   PROP_STATS_INTERVAL,
   PROP_STATS,
   PROP_SOURCE_STATS,
-  PROP_ACTIVITY_EVENTS
+  PROP_ACTIVITY_EVENTS,
+  PROP_OFFSET_EXCLUDE_MASKED
 };
 
 #define DEFAULT_UNIQUE_ID 31
@@ -108,6 +109,7 @@ enum
 #define DEFAULT_MODE 1
 #define DEFAULT_DEBUG_OVERLAY FALSE
 #define DEFAULT_EXCLUSION_AS_EXIT FALSE
+#define DEFAULT_OFFSET_EXCLUDE_MASKED FALSE
 #define DEFAULT_OBJECT_HOLD_MS 3000
 #define DEFAULT_FEEDBACK_TIMEOUT_MS 5000
 #define DEFAULT_STATIC_OBJECT_INTERVAL 0
@@ -380,6 +382,18 @@ gst_nvdsevigate_class_init (GstNvDsEviGateClass * klass)
           "and when it stops being active (not idle). Can be set per source "
           "in the configuration file", FALSE, rw_playing));
 
+  g_object_class_install_property (gobject_class, PROP_OFFSET_EXCLUDE_MASKED,
+      g_param_spec_boolean ("offset-exclude-masked",
+          "Offset without excluded areas",
+          "EXPERIMENTAL. The brightness shift of the whole picture is "
+          "removed before looking for changes; it is the median difference "
+          "of the cells to the background. When false, over all the cells, "
+          "those in excluded areas too. When true, over the cells outside "
+          "the excluded areas only, so that what happens in a large excluded "
+          "area does not move it; an object that covers more than half of "
+          "the area left can then be taken for a brightness shift",
+          DEFAULT_OFFSET_EXCLUDE_MASKED, rw_playing));
+
   g_object_class_install_property (gobject_class, PROP_STATS,
       g_param_spec_boxed ("stats", "Statistics",
           "Counters since start: batches, frames, frames-infer, frames-skip, "
@@ -440,6 +454,7 @@ gst_nvdsevigate_init (GstNvDsEviGate * self)
   self->mode = DEFAULT_MODE;
   self->debug_overlay = DEFAULT_DEBUG_OVERLAY;
   self->exclusion_as_exit = DEFAULT_EXCLUSION_AS_EXIT;
+  self->offset_exclude_masked = DEFAULT_OFFSET_EXCLUDE_MASKED;
   self->config_file = NULL;
   self->reload_config = FALSE;
   self->running = FALSE;
@@ -644,6 +659,9 @@ gst_nvdsevigate_set_property (GObject * object, guint prop_id,
     case PROP_EXCLUSION_AS_EXIT:
       self->exclusion_as_exit = g_value_get_boolean (value);
       break;
+    case PROP_OFFSET_EXCLUDE_MASKED:
+      self->offset_exclude_masked = g_value_get_boolean (value);
+      break;
     case PROP_OBJECT_HOLD_MS:
       self->state_config.object_hold_ms = g_value_get_uint (value);
       break;
@@ -745,6 +763,9 @@ gst_nvdsevigate_get_property (GObject * object, guint prop_id,
       break;
     case PROP_EXCLUSION_AS_EXIT:
       g_value_set_boolean (value, self->exclusion_as_exit);
+      break;
+    case PROP_OFFSET_EXCLUDE_MASKED:
+      g_value_set_boolean (value, self->offset_exclude_masked);
       break;
     case PROP_OBJECT_HOLD_MS:
       g_value_set_uint (value, (guint) self->state_config.object_hold_ms);
@@ -1471,7 +1492,8 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
         in.dt_ms = p.dt_ms;
         in.absorb_ms = p.absorb_ms;
         in.flags = (p.reset ? evi::kFrameReset : 0) |
-            (p.learn_all ? evi::kFrameLearnAll : 0);
+            (p.learn_all ? evi::kFrameLearnAll : 0) |
+            (self->offset_exclude_masked ? evi::kFrameOffsetZoneOnly : 0);
         in.threshold = threshold;
         in.noise_factor = noise_factor;
         index = (gint) self->inputs->size ();

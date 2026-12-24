@@ -135,6 +135,7 @@ struct _GstNvDsEviGate
   guint mode;
   gboolean debug_overlay;
   gboolean exclusion_as_exit;
+  gboolean offset_exclude_masked;
   gboolean source_stats;
   gboolean activity_events;
   gchar *config_file;

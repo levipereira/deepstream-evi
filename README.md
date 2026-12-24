@@ -167,7 +167,9 @@ For every batched buffer `nvdsevigate`:
 2. Compares each cell with a per-source background model. A cell changes when
    its difference exceeds both a fixed threshold and a multiple of that
    cell's own measured noise. A uniform brightness shift (auto exposure) is
-   measured as the median difference and removed first.
+   measured as the median difference and removed first. The median is taken
+   over all cells, also those in excluded areas (see `offset-exclude-masked`
+   for the experiment with the other choice).
 3. Updates the background. Unchanged cells follow the scene. A weakly changed
    cell (a shadow creeping, light drifting) follows it four times slower. A
    strongly changed cell, which is what an object produces, does not learn at
@@ -382,6 +384,7 @@ forever; restrict presence with `operate-on-class-ids`.
 | `static-object-interval` | Frames skipped between two inferred ones while objects are detected and none of them moves; see [Objects that do not move](#objects-that-do-not-move). **An object that appears without a visible change is found later.** 2 to 8 recommended, and at most a third of the tracker's `maxShadowTrackingAge`; needs `mode=1`; 0 disables ¹ ² | 0 to 60 | 0 |
 | `static-object-delay-ms` | Time without change, and at least `hold-ms`, before `static-object-interval` takes effect ¹ ² | Milliseconds, 500 or more | 3000 |
 | `background-tau-ms` | Time constant of the background model. A cell that stays strongly changed for 4 times this long is absorbed into it ¹ | Milliseconds | 10000 |
+| `offset-exclude-masked` | **Experimental.** Brightness shift measured over the cells outside the excluded areas only, instead of over all cells; see [Excluded areas](#excluded-areas). No effect on a source without excluded areas | Boolean | false |
 | `stats-interval` | Seconds between `nvdsevi-stats` bus messages; 0 disables | Seconds | 0 |
 | `activity-events` | Post an `nvdsevi-activity` bus message when a source starts and when it stops being active (not idle) ¹ | Boolean | false |
 | `source-stats` | Post an `nvdsevi-source-stats` bus message for every source each `stats-interval` seconds and at the end of the stream | Boolean | false |
@@ -589,6 +592,18 @@ change every second, which is a change like any other: left alone it wakes
 the source once a second and the source never goes idle. Other candidates are
 anything that moves and does not matter: vegetation, a flag, water, a road in
 the background, a screen.
+
+**Large, busy excluded areas (experimental).** The brightness shift that is
+removed before looking for changes is the median over the whole picture. If
+excluded areas cover more than half of it and change together (a road full of
+traffic, a screen), that median follows them, and the part that is analysed
+appears to change when it did not, or a change there can be cancelled.
+`offset-exclude-masked=1` takes the median over the cells outside the
+excluded areas. It is off by default because it has a risk of its own, which
+has not been measured on real footage: with a small area left to analyse, an
+object that covers more than half of it can be taken for a brightness shift.
+It is a property of the element, for all its sources, and can be switched
+while playing.
 
 With `debug-overlay=1` the changed area is drawn on the picture; a small box
 that sits on the clock, or that keeps returning to the same tree, shows what

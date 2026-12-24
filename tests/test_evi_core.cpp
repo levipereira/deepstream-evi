@@ -397,6 +397,89 @@ test_brightness ()
   CHECK (o[1].zone_cells == 0 && o[1].brightness == 0);
 }
 
+/* Illumination offset over all cells or over the analysed ones only, with an
+ * excluded area that covers three quarters of the picture. Slots 0 and 1 have
+ * it, slots 2 and 3 analyse everything, in slot 4 nothing is analysed; the odd
+ * slots and slot 4 use kFrameOffsetZoneOnly. */
+static void
+test_offset_zone_only ()
+{
+  CoreConfig cfg;
+  cfg.max_sources = 5;
+  cfg.max_batch = 5;
+  std::string err;
+  auto ref = create_ref_core (cfg, err);
+  auto gpu = create_cuda_core (cfg, err);
+  if (!ref || !gpu) {
+    std::printf ("FAIL: core creation: %s\n", err.c_str ());
+    g_fail++;
+    return;
+  }
+
+  Camera cam (640, 480, 0, 0, 31);
+  const uint32_t slow = 216, masked = 30;
+  uint32_t cell, gw, gh;
+  std::vector<FrameResult> o;
+  compute_grid (cfg, 640, 480, cell, gw, gh);
+  CHECK (gw == 40 && gh == 30);
+  std::vector<uint8_t> map ((size_t) gw * gh), none ((size_t) gw * gh, 0);
+  for (uint32_t i = 0; i < gw * gh; i++)
+    map[i] = i % gw >= masked;
+  for (Core * core : { ref.get (), gpu.get () }) {
+    CHECK (core->set_zone_map (0, map.data (), gw, gh));
+    CHECK (core->set_zone_map (1, map.data (), gw, gh));
+    CHECK (core->set_zone_map (4, none.data (), gw, gh));
+  }
+
+  /* Brightness added to the excluded part and to the analysed one, and a
+   * square of that size in the analysed part. */
+  auto feed = [&] (int frames, int excluded, int analysed, int square) {
+    for (int i = 0; i < frames; i++) {
+      cam.render (1, 0, 530, 200, square);
+      for (uint32_t y = 0; y < cam.height; y++)
+        for (uint32_t x = 0; x < cam.width; x++)
+          cam.host[(size_t) y * cam.pitch + x] +=
+              x < masked * cell ? excluded : analysed;
+      cudaMemcpy (cam.dev, cam.host.data (), cam.host.size (),
+          cudaMemcpyHostToDevice);
+      std::vector<FrameInput> h, d;
+      for (uint32_t s = 0; s < 5; s++) {
+        const uint32_t flags = s & 1 || s == 4 ? kFrameOffsetZoneOnly : 0;
+        h.push_back (cam.input (false, s, slow, flags));
+        d.push_back (cam.input (true, s, slow, flags));
+      }
+      run_both (*ref, *gpu, h, d, o);
+      /* Without excluded areas the flag changes nothing. */
+      CHECK (same (o[2], o[3]));
+      CHECK (o[4].offset == 0 && o[4].raw_cells == 0);
+    }
+  };
+
+  feed (12, 0, 0, 0);
+  for (uint32_t s = 0; s < 5; s++)
+    CHECK (o[s].offset >= -1 && o[s].offset <= 0 && o[s].raw_cells == 0);
+
+  /* Only the excluded area gets brighter. Over all cells the offset follows
+   * it and every analysed cell appears to change. */
+  feed (3, 40, 0, 0);
+  CHECK (o[0].offset >= 39 && o[0].offset <= 41);
+  CHECK (o[0].changed_cells == (gw - masked) * gh);
+  CHECK (o[1].offset >= -1 && o[1].offset <= 1);
+  CHECK (o[1].raw_cells == 0 && o[1].changed_cells == 0);
+
+  /* An object in the analysed area is still seen. */
+  feed (3, 40, 0, 64);
+  CHECK (o[1].offset >= -1 && o[1].offset <= 1);
+  CHECK (o[1].changed_cells >= 9 && o[1].changed_cells <= 25);
+
+  /* A brightness shift of the analysed area is removed, and only that one.
+   * In slot 0 the background has started to follow the excluded area. */
+  feed (3, 40, 12, 0);
+  CHECK (o[0].offset >= 36 && o[0].offset <= 41);
+  CHECK (o[1].offset >= 11 && o[1].offset <= 13);
+  CHECK (o[1].changed_cells == 0);
+}
+
 static void
 bench (uint32_t streams, uint32_t w, uint32_t h, uint32_t row_step)
 {
@@ -456,6 +539,7 @@ main (int argc, char **argv)
   test_behaviour (1);
   test_behaviour (4);
   test_brightness ();
+  test_offset_zone_only ();
   std::printf ("test_evi_core: %s\n", g_fail ? "FAILED" : "PASSED");
 
   if (argc > 1 && !std::strcmp (argv[1], "--bench")) {

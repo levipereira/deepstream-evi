@@ -43,6 +43,10 @@ constexpr uint32_t kFrameReset = 1u << 0;
 /** Frame flag: changed cells learn the background at the full rate. */
 constexpr uint32_t kFrameLearnAll = 1u << 1;
 
+/** Frame flag, experimental: the illumination offset is the median over the
+ * cells enabled by the zone map instead of over all cells. */
+constexpr uint32_t kFrameOffsetZoneOnly = 1u << 2;
+
 /** A changed cell whose difference is within this many thresholds is a weak
  * change (a shadow creeping, light drifting): it keeps learning, slowly. A
  * stronger change is an object: the cell does not learn at all. */
@@ -106,7 +110,8 @@ struct FrameResult
   uint32_t raw_cells;
   /** Cells enabled by the zone map. */
   uint32_t zone_cells;
-  /** Global illumination offset removed, in grey levels. */
+  /** Global illumination offset removed, in grey levels. With
+   * kFrameOffsetZoneOnly and no cell enabled it is 0. */
   int32_t offset;
   /** Inclusive bounding box of confirmed cells, in cells. Empty if x1 < x0. */
   uint32_t x0, y0, x1, y1;
