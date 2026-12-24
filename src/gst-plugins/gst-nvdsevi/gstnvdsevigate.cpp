@@ -30,6 +30,7 @@
 #include <gst/video/video.h>
 
 #include "gstnvdsevigate.h"
+#include "gstnvdsevi_surface.h"
 #include "gst-nvdsevimessage.h"
 
 #include "gstnvdsmeta.h"
@@ -1119,53 +1120,6 @@ gst_nvdsevigate_meta_release (gpointer data, gpointer user_data)
   user_meta->user_meta_data = NULL;
 }
 
-/* Returns TRUE if the detector can read the luma plane of the surface. */
-static gboolean
-gst_nvdsevigate_surface_supported (GstNvDsEviGate * self,
-    const NvBufSurface * surf, const NvBufSurfaceParams * params)
-{
-  gboolean mem_ok;
-
-  switch (surf->memType) {
-    case NVBUF_MEM_CUDA_DEVICE:
-    case NVBUF_MEM_CUDA_UNIFIED:
-      mem_ok = TRUE;
-      break;
-    case NVBUF_MEM_DEFAULT:
-#ifdef __aarch64__
-      mem_ok = FALSE;
-#else
-      mem_ok = TRUE;
-#endif
-      break;
-    default:
-      mem_ok = FALSE;
-      break;
-  }
-  if (!mem_ok || surf->gpuId != self->gpu_id || !params->dataPtr)
-    return FALSE;
-
-  switch (params->colorFormat) {
-    case NVBUF_COLOR_FORMAT_GRAY8:
-    case NVBUF_COLOR_FORMAT_GRAY8_ER:
-    case NVBUF_COLOR_FORMAT_YUV420:
-    case NVBUF_COLOR_FORMAT_YUV420_ER:
-    case NVBUF_COLOR_FORMAT_YUV420_709:
-    case NVBUF_COLOR_FORMAT_YUV420_709_ER:
-    case NVBUF_COLOR_FORMAT_YUV420_2020:
-    case NVBUF_COLOR_FORMAT_NV12:
-    case NVBUF_COLOR_FORMAT_NV12_ER:
-    case NVBUF_COLOR_FORMAT_NV12_709:
-    case NVBUF_COLOR_FORMAT_NV12_709_ER:
-    case NVBUF_COLOR_FORMAT_NV12_2020:
-      break;
-    default:
-      return FALSE;
-  }
-  return params->planeParams.width[0] > 0 && params->planeParams.height[0] > 0
-      && params->planeParams.pitch[0] >= params->planeParams.width[0];
-}
-
 /* Settings in effect for a source: the element properties with the
  * [source-N] overrides applied. Called with the element lock held. */
 static const GstNvDsEviSourceConfig *
@@ -1587,7 +1541,7 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
       const NvBufSurfaceParams *params =
           &surf->surfaceList[frame_meta->batch_id];
 
-      if (gst_nvdsevigate_surface_supported (self, surf, params) &&
+      if (gst_nvdsevi_surface_supported (surf, params, self->gpu_id) &&
           (!src || src->excludes.empty () ||
               gst_nvdsevigate_update_zones (self, source, src,
                   params->planeParams.width[0],

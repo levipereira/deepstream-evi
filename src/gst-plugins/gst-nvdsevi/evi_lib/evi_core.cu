@@ -29,6 +29,7 @@
  */
 
 #include "evi_core.h"
+#include "evi_cell.h"
 
 #include <cuda_runtime.h>
 
@@ -76,32 +77,9 @@ evi_reduce_kernel (const DevFrame * frames, uint16_t * means, DevParams p)
   const uint32_t cx = i % f.gw, cy = i / f.gw;
   const uint32_t x0 = cx * f.cell, x1 = min (x0 + f.cell, f.width);
   const uint32_t y0 = cy * f.cell, y1 = min (y0 + f.cell, f.height);
-  const uint32_t w = x1 - x0;
-  uint32_t sum = 0, cnt = 0;
 
-  const bool words = ((((size_t) f.luma + x0) | f.pitch | w) & 3u) == 0;
-  for (uint32_t y = y0; y < y1; y += p.row_step) {
-    const uint8_t *row = f.luma + (size_t) y * f.pitch + x0;
-    if (words) {
-      const uint32_t *row32 = (const uint32_t *) row;
-      uint32_t acc = 0;
-      for (uint32_t k = 0; k < w / 4; k++) {
-        uint32_t v = row32[k];
-        acc += (v & 0x00FF00FFu) + ((v >> 8) & 0x00FF00FFu);
-        if ((k & 15u) == 15u) {
-          sum += (acc & 0xFFFFu) + (acc >> 16);
-          acc = 0;
-        }
-      }
-      sum += (acc & 0xFFFFu) + (acc >> 16);
-    } else {
-      for (uint32_t x = 0; x < w; x++)
-        sum += row[x];
-    }
-    cnt += w;
-  }
-  means[(size_t) blockIdx.y * p.max_cells + i] =
-      (uint16_t) ((sum * 16u + cnt / 2u) / cnt);
+  means[(size_t) blockIdx.y * p.max_cells + i] = cell_mean_q4 (f.luma,
+      f.pitch, x0, x1 - x0, y0, y1, p.row_step);
 }
 
 __global__ void

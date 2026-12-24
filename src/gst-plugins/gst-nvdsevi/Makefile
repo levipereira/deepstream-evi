@@ -41,10 +41,10 @@ else
 endif
 
 SRCS:= gstnvdsevi.cpp gstnvdsevigate.cpp gstnvdseviungate.cpp \
-  gstnvdsevi_link.cpp nvdsevi_property_parser.cpp \
+  gstnvdsevi_link.cpp gstnvdsevi_surface.cpp nvdsevi_property_parser.cpp \
   nvdsevi_property_yaml_parser.cpp evi_lib/evi_state.cpp
 CU_SRCS:= evi_lib/evi_core.cu
-INCS:= $(wildcard *.h) $(wildcard evi_lib/*.h) ../../../includes/nvds_evi_meta.h
+INCS:= $(wildcard *.h) $(wildcard evi_lib/*.h) $(wildcard ../../../includes/*.h)
 LIB:= libnvdsgst_evi.so
 
 PKGS:= gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0

@@ -25,7 +25,8 @@ TESTS:= test_evi_state test_evi_core
 
 all: $(TESTS)
 
-evi_core_cuda.o: $(LIB_DIR)/evi_core.cu $(LIB_DIR)/evi_core.h
+evi_core_cuda.o: $(LIB_DIR)/evi_core.cu $(LIB_DIR)/evi_core.h \
+    $(LIB_DIR)/evi_cell.h
 	$(NVCC) -c -o $@ $(NVCC_FLAGS) --compiler-options '-fPIC' $<
 
 test_evi_state: test_evi_state.cpp $(LIB_DIR)/evi_state.cpp $(LIB_DIR)/evi_state.h
