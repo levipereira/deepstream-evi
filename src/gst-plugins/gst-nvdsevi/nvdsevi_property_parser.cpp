@@ -23,6 +23,9 @@
  * pad index N and list the areas of its picture to ignore. A YAML file with
  * the same groups and keys is first read into a key file, so everything below
  * applies to both formats.
+ *
+ * nvdsevigate and nvdsevihealth have a file each, read by the same code; only
+ * the keys of the [source-N] groups differ.
  */
 
 #include <cstring>
@@ -31,8 +34,8 @@
 #include "nvdsevi_property_parser.h"
 #include "nvdsevi_property_yaml_parser.h"
 
-GST_DEBUG_CATEGORY_EXTERN (gst_nvdsevigate_debug);
-#define GST_CAT_DEFAULT gst_nvdsevigate_debug
+GST_DEBUG_CATEGORY_STATIC (nvdsevi_config_debug);
+#define GST_CAT_DEFAULT nvdsevi_config_debug
 
 #define CONFIG_GROUP_PROPERTY "property"
 #define CONFIG_GROUP_SOURCE "source-"
@@ -41,6 +44,7 @@ GST_DEBUG_CATEGORY_EXTERN (gst_nvdsevigate_debug);
 #define CONFIG_KEY_ENABLE "enable"
 #define CONFIG_KEY_EXCLUSION_AS_EXIT "exclusion-as-exit"
 #define CONFIG_KEY_ACTIVITY_EVENTS "activity-events"
+#define CONFIG_KEY_HEALTH_EVENTS "health-events"
 #define CONFIG_KEY_EXCLUDE "exclude-"
 
 /* Set on the element while a file is parsed with the pipeline running. */
@@ -61,12 +65,31 @@ GST_DEBUG_CATEGORY_EXTERN (gst_nvdsevigate_debug);
     g_free (_msg); \
   } G_STMT_END
 
+/* A key of a [source-N] group and its bit in the set field. */
 struct SourceKey
 {
   const gchar *name;
   guint bit;
 };
 
+struct SourceKeys
+{
+  const SourceKey *keys;
+  gsize count;
+
+  const SourceKey *find (const gchar * name) const
+  {
+    for (gsize i = 0; i < count; i++) {
+      if (!g_strcmp0 (keys[i].name, name))
+        return &keys[i];
+    }
+    return NULL;
+  }
+};
+
+/* Numbers have the range of the element property of the same name; switches
+ * are 0 or 1. Each element has a table of both, and functions to store
+ * them. */
 static const SourceKey source_keys[] = {
   { "threshold", NVDSEVI_SET_THRESHOLD },
   { "noise-factor", NVDSEVI_SET_NOISE_FACTOR },
@@ -83,6 +106,55 @@ static const SourceKey source_keys[] = {
   { "static-object-interval", NVDSEVI_SET_STATIC_OBJECT_INTERVAL },
   { "static-object-delay-ms", NVDSEVI_SET_STATIC_OBJECT_DELAY_MS }
 };
+
+static const SourceKey source_switches[] = {
+  { CONFIG_KEY_EXCLUSION_AS_EXIT, NVDSEVI_SET_EXCLUSION_AS_EXIT },
+  { CONFIG_KEY_ACTIVITY_EVENTS, NVDSEVI_SET_ACTIVITY_EVENTS }
+};
+
+static const SourceKey health_source_keys[] = {
+  { "interval-ms", NVDSEVI_HEALTH_SET_INTERVAL_MS },
+  { "black-level", NVDSEVI_HEALTH_SET_BLACK_LEVEL },
+  { "black-ms", NVDSEVI_HEALTH_SET_BLACK_MS },
+  { "white-level", NVDSEVI_HEALTH_SET_WHITE_LEVEL },
+  { "white-ms", NVDSEVI_HEALTH_SET_WHITE_MS },
+  { "covered-ratio", NVDSEVI_HEALTH_SET_COVERED_RATIO },
+  { "covered-ms", NVDSEVI_HEALTH_SET_COVERED_MS },
+  { "frozen-max-cells", NVDSEVI_HEALTH_SET_FROZEN_MAX_CELLS },
+  { "frozen-ms", NVDSEVI_HEALTH_SET_FROZEN_MS },
+  { "signal-timeout-ms", NVDSEVI_HEALTH_SET_SIGNAL_TIMEOUT_MS },
+  { "clear-ms", NVDSEVI_HEALTH_SET_CLEAR_MS },
+  { "learn-ms", NVDSEVI_HEALTH_SET_LEARN_MS },
+  { "baseline-tau-ms", NVDSEVI_HEALTH_SET_BASELINE_TAU_MS }
+};
+
+static const SourceKey health_source_switches[] = {
+  { CONFIG_KEY_HEALTH_EVENTS, NVDSEVI_HEALTH_SET_HEALTH_EVENTS }
+};
+
+static SourceKeys
+number_keys (const GstNvDsEviSourceConfig *)
+{
+  return { source_keys, G_N_ELEMENTS (source_keys) };
+}
+
+static SourceKeys
+switch_keys (const GstNvDsEviSourceConfig *)
+{
+  return { source_switches, G_N_ELEMENTS (source_switches) };
+}
+
+static SourceKeys
+number_keys (const GstNvDsEviHealthSourceConfig *)
+{
+  return { health_source_keys, G_N_ELEMENTS (health_source_keys) };
+}
+
+static SourceKeys
+switch_keys (const GstNvDsEviHealthSourceConfig *)
+{
+  return { health_source_switches, G_N_ELEMENTS (health_source_switches) };
+}
 
 /* Reads a number and checks it against the range of the element property of
  * the same name, an unsigned integer or a double. */
@@ -115,20 +187,10 @@ parse_number (GstElement * element, GKeyFile * key_file, const gchar * group,
   return TRUE;
 }
 
-/* Validates a [source-N] value against the range of the element property
- * of the same name and stores it. */
-static gboolean
-parse_source_value (GstElement * element, GKeyFile * key_file,
-    const gchar * group, const SourceKey & key, GstNvDsEviSourceConfig * src)
+static void
+store_number (GstNvDsEviSourceConfig * src, guint bit, gdouble value)
 {
-  gdouble value;
-
-  if (!parse_number (element, key_file, group, key.name,
-          g_object_class_find_property (G_OBJECT_GET_CLASS (element),
-              key.name), &value))
-    return FALSE;
-
-  switch (key.bit) {
+  switch (bit) {
     case NVDSEVI_SET_THRESHOLD:
       src->threshold = (guint) value;
       break;
@@ -174,8 +236,69 @@ parse_source_value (GstElement * element, GKeyFile * key_file,
     default:
       break;
   }
-  src->set |= key.bit;
-  return TRUE;
+}
+
+static void
+store_switch (GstNvDsEviSourceConfig * src, guint bit, gboolean value)
+{
+  if (bit == NVDSEVI_SET_ACTIVITY_EVENTS)
+    src->activity_events = value;
+  else
+    src->exclusion_as_exit = value;
+}
+
+static void
+store_number (GstNvDsEviHealthSourceConfig * src, guint bit, gdouble value)
+{
+  switch (bit) {
+    case NVDSEVI_HEALTH_SET_INTERVAL_MS:
+      src->health.interval_ms = (guint64) value;
+      break;
+    case NVDSEVI_HEALTH_SET_BLACK_LEVEL:
+      src->health.black_level = (guint) value;
+      break;
+    case NVDSEVI_HEALTH_SET_BLACK_MS:
+      src->health.black_ms = (guint64) value;
+      break;
+    case NVDSEVI_HEALTH_SET_WHITE_LEVEL:
+      src->health.white_level = (guint) value;
+      break;
+    case NVDSEVI_HEALTH_SET_WHITE_MS:
+      src->health.white_ms = (guint64) value;
+      break;
+    case NVDSEVI_HEALTH_SET_COVERED_RATIO:
+      src->health.covered_ratio = value;
+      break;
+    case NVDSEVI_HEALTH_SET_COVERED_MS:
+      src->health.covered_ms = (guint64) value;
+      break;
+    case NVDSEVI_HEALTH_SET_FROZEN_MAX_CELLS:
+      src->health.frozen_max_cells = (guint) value;
+      break;
+    case NVDSEVI_HEALTH_SET_FROZEN_MS:
+      src->health.frozen_ms = (guint64) value;
+      break;
+    case NVDSEVI_HEALTH_SET_SIGNAL_TIMEOUT_MS:
+      src->health.signal_timeout_ms = (guint64) value;
+      break;
+    case NVDSEVI_HEALTH_SET_CLEAR_MS:
+      src->health.clear_ms = (guint64) value;
+      break;
+    case NVDSEVI_HEALTH_SET_LEARN_MS:
+      src->health.learn_ms = (guint64) value;
+      break;
+    case NVDSEVI_HEALTH_SET_BASELINE_TAU_MS:
+      src->health.baseline_tau_ms = (guint64) value;
+      break;
+    default:
+      break;
+  }
+}
+
+static void
+store_switch (GstNvDsEviHealthSourceConfig * src, guint, gboolean value)
+{
+  src->health_events = value;
 }
 
 static gboolean
@@ -218,7 +341,7 @@ typedef std::vector<std::pair<std::string, GValue>> PendingProperties;
  * applied by the caller once the whole file is known to be valid. */
 static gboolean
 parse_property_group (GstElement * element, GKeyFile * key_file,
-    GstNvDsEviConfig * config, PendingProperties & pending)
+    guint * config_width, guint * config_height, PendingProperties & pending)
 {
   gboolean ret = FALSE;
   GError *error = NULL;
@@ -243,9 +366,9 @@ parse_property_group (GstElement * element, GKeyFile * key_file,
         goto done;
       }
       if (!g_strcmp0 (*key, CONFIG_KEY_CONFIG_WIDTH))
-        config->config_width = (guint) v;
+        *config_width = (guint) v;
       else
-        config->config_height = (guint) v;
+        *config_height = (guint) v;
       continue;
     }
 
@@ -304,7 +427,7 @@ parse_property_group (GstElement * element, GKeyFile * key_file,
     pending.push_back (std::make_pair (std::string (*key), value));
   }
 
-  if ((config->config_width == 0) != (config->config_height == 0)) {
+  if ((*config_width == 0) != (*config_height == 0)) {
     PARSE_ERROR (element,
         "[property] config-width and config-height must be set together");
     goto done;
@@ -316,9 +439,10 @@ done:
   return ret;
 }
 
+template <typename Source>
 static gboolean
 parse_source_group (GstElement * element, GKeyFile * key_file,
-    const gchar * group, GstNvDsEviConfig * config)
+    const gchar * group, GstNvDsEviConfigOf<Source> * config)
 {
   gboolean ret = FALSE;
   GError *error = NULL;
@@ -333,7 +457,7 @@ parse_source_group (GstElement * element, GKeyFile * key_file,
     return FALSE;
   }
 
-  GstNvDsEviSourceConfig src;
+  Source src;
   keys = g_key_file_get_keys (key_file, group, NULL, &error);
   if (error) {
     PARSE_ERROR (element, "%s", error->message);
@@ -342,11 +466,10 @@ parse_source_group (GstElement * element, GKeyFile * key_file,
   }
 
   for (gchar ** key = keys; *key; key++) {
-    gboolean known = FALSE;
+    const SourceKey *number = number_keys (&src).find (*key);
+    const SourceKey *on_off = switch_keys (&src).find (*key);
 
-    if (!g_strcmp0 (*key, CONFIG_KEY_ENABLE) ||
-        !g_strcmp0 (*key, CONFIG_KEY_EXCLUSION_AS_EXIT) ||
-        !g_strcmp0 (*key, CONFIG_KEY_ACTIVITY_EVENTS)) {
+    if (on_off || !g_strcmp0 (*key, CONFIG_KEY_ENABLE)) {
       gboolean value = g_key_file_get_boolean (key_file, group, *key, &error);
       if (error) {
         /* Accept 0 and 1 as in the DeepStream configuration files. */
@@ -359,14 +482,11 @@ parse_source_group (GstElement * element, GKeyFile * key_file,
         }
         value = v;
       }
-      if (!g_strcmp0 (*key, CONFIG_KEY_ENABLE)) {
-        src.enable = value;
-      } else if (!g_strcmp0 (*key, CONFIG_KEY_ACTIVITY_EVENTS)) {
-        src.activity_events = value;
-        src.set |= NVDSEVI_SET_ACTIVITY_EVENTS;
+      if (on_off) {
+        store_switch (&src, on_off->bit, value);
+        src.set |= on_off->bit;
       } else {
-        src.exclusion_as_exit = value;
-        src.set |= NVDSEVI_SET_EXCLUSION_AS_EXIT;
+        src.enable = value;
       }
       continue;
     }
@@ -375,18 +495,18 @@ parse_source_group (GstElement * element, GKeyFile * key_file,
         goto done;
       continue;
     }
-    for (const SourceKey & k : source_keys) {
-      if (!g_strcmp0 (*key, k.name)) {
-        if (!parse_source_value (element, key_file, group, k, &src))
-          goto done;
-        known = TRUE;
-        break;
-      }
-    }
-    if (!known) {
+    if (!number) {
       PARSE_ERROR (element, "Unknown key '%s' in group [%s]", *key, group);
       goto done;
     }
+
+    gdouble value;
+    if (!parse_number (element, key_file, group, *key,
+            g_object_class_find_property (G_OBJECT_GET_CLASS (element), *key),
+            &value))
+      goto done;
+    store_number (&src, number->bit, value);
+    src.set |= number->bit;
   }
 
   config->sources[(guint) id] = src;
@@ -409,16 +529,21 @@ load_config_file (GKeyFile * key_file, const gchar * cfg_file_path,
       error);
 }
 
-gboolean
-nvdsevi_parse_config_file (GstElement * element, const gchar * cfg_file_path,
-    GstNvDsEviConfig * config, gboolean runtime)
+template <typename Source>
+static gboolean
+parse_config_file (GstElement * element, const gchar * cfg_file_path,
+    GstNvDsEviConfigOf<Source> * config, gboolean runtime)
 {
   gboolean ret = FALSE;
   GError *error = NULL;
   GKeyFile *key_file = g_key_file_new ();
   gchar **groups = NULL;
-  GstNvDsEviConfig parsed;
+  GstNvDsEviConfigOf<Source> parsed;
   PendingProperties pending;
+
+  if (!nvdsevi_config_debug)
+    GST_DEBUG_CATEGORY_INIT (nvdsevi_config_debug, "nvdsevi-config", 0,
+        "Adaptive EVI configuration file");
 
   g_object_set_data (G_OBJECT (element), RUNTIME_KEY,
       GINT_TO_POINTER (runtime ? 1 : 0));
@@ -433,7 +558,8 @@ nvdsevi_parse_config_file (GstElement * element, const gchar * cfg_file_path,
     PARSE_ERROR (element, "%s: group [property] not found", cfg_file_path);
     goto done;
   }
-  if (!parse_property_group (element, key_file, &parsed, pending))
+  if (!parse_property_group (element, key_file, &parsed.config_width,
+          &parsed.config_height, pending))
     goto done;
 
   groups = g_key_file_get_groups (key_file, NULL);
@@ -460,6 +586,20 @@ done:
   g_strfreev (groups);
   g_key_file_free (key_file);
   return ret;
+}
+
+gboolean
+nvdsevi_parse_config_file (GstElement * element, const gchar * cfg_file_path,
+    GstNvDsEviConfig * config, gboolean runtime)
+{
+  return parse_config_file (element, cfg_file_path, config, runtime);
+}
+
+gboolean
+nvdsevi_parse_config_file (GstElement * element, const gchar * cfg_file_path,
+    GstNvDsEviHealthConfig * config, gboolean runtime)
+{
+  return parse_config_file (element, cfg_file_path, config, runtime);
 }
 
 /* Even-odd point in polygon test, with the polygon scaled by sx, sy. */

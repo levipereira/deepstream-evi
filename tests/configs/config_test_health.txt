@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Used by test_evi_health_pipeline: each camera that has a problem has the
+# detector for it turned off, except the last one, whose frozen picture is
+# seen because the clock drawn on it is excluded.
+[property]
+config-width=640
+config-height=360
+black-ms=2000
+white-ms=2000
+covered-ms=1000
+frozen-ms=3000
+clear-ms=2000
+learn-ms=5000
+
+[source-0]
+interval-ms=0
+
+[source-1]
+enable=0
+
+[source-2]
+black-ms=0
+
+[source-3]
+white-ms=0
+
+[source-4]
+covered-ratio=0
+
+[source-5]
+frozen-ms=0
+
+[source-6]
+exclude-clock=560;0;640;0;640;16;560;16

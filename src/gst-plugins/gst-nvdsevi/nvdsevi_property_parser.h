@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "evi_health_state.h"
 #include "evi_state.h"
 
 /** Bits of GstNvDsEviSourceConfig::set, one per overridable key. */
@@ -46,9 +47,29 @@ enum
   NVDSEVI_SET_STATIC_OBJECT_DELAY_MS = 1 << 15
 };
 
+/** Bits of GstNvDsEviHealthSourceConfig::set, one per overridable key. */
+enum
+{
+  NVDSEVI_HEALTH_SET_INTERVAL_MS = 1 << 0,
+  NVDSEVI_HEALTH_SET_BLACK_LEVEL = 1 << 1,
+  NVDSEVI_HEALTH_SET_BLACK_MS = 1 << 2,
+  NVDSEVI_HEALTH_SET_WHITE_LEVEL = 1 << 3,
+  NVDSEVI_HEALTH_SET_WHITE_MS = 1 << 4,
+  NVDSEVI_HEALTH_SET_COVERED_RATIO = 1 << 5,
+  NVDSEVI_HEALTH_SET_COVERED_MS = 1 << 6,
+  NVDSEVI_HEALTH_SET_FROZEN_MAX_CELLS = 1 << 7,
+  NVDSEVI_HEALTH_SET_FROZEN_MS = 1 << 8,
+  NVDSEVI_HEALTH_SET_SIGNAL_TIMEOUT_MS = 1 << 9,
+  NVDSEVI_HEALTH_SET_CLEAR_MS = 1 << 10,
+  NVDSEVI_HEALTH_SET_LEARN_MS = 1 << 11,
+  NVDSEVI_HEALTH_SET_BASELINE_TAU_MS = 1 << 12,
+  NVDSEVI_HEALTH_SET_HEALTH_EVENTS = 1 << 13
+};
+
 typedef std::vector<std::pair<gdouble, gdouble>> GstNvDsEviPolygon;
 
-/** Settings of a [source-N] group. Only the keys in @a set are overridden. */
+/** Settings of a [source-N] group of nvdsevigate. Only the keys in @a set are
+ * overridden. */
 struct GstNvDsEviSourceConfig
 {
   gboolean enable = TRUE;
@@ -63,14 +84,30 @@ struct GstNvDsEviSourceConfig
   std::vector<GstNvDsEviPolygon> excludes;
 };
 
-/** Result of parsing a configuration file. */
-struct GstNvDsEviConfig
+/** Settings of a [source-N] group of nvdsevihealth. Only the keys in @a set
+ * are overridden. */
+struct GstNvDsEviHealthSourceConfig
+{
+  gboolean enable = TRUE;
+  guint set = 0;
+  gboolean health_events = TRUE;
+  evi::HealthConfig health;
+  /** Areas to ignore, as for nvdsevigate. */
+  std::vector<GstNvDsEviPolygon> excludes;
+};
+
+/** Result of parsing a configuration file, for one of the elements. */
+template <typename Source>
+struct GstNvDsEviConfigOf
 {
   /** Coordinate space of the ROI points; 0 means frame pixels. */
   guint config_width = 0;
   guint config_height = 0;
-  std::unordered_map<guint, GstNvDsEviSourceConfig> sources;
+  std::unordered_map<guint, Source> sources;
 };
+
+typedef GstNvDsEviConfigOf<GstNvDsEviSourceConfig> GstNvDsEviConfig;
+typedef GstNvDsEviConfigOf<GstNvDsEviHealthSourceConfig> GstNvDsEviHealthConfig;
 
 /**
  * Parses an Adaptive EVI configuration file: YAML if its name ends in .yml or
@@ -89,6 +126,11 @@ struct GstNvDsEviConfig
  */
 gboolean nvdsevi_parse_config_file (GstElement * element,
     const gchar * cfg_file_path, GstNvDsEviConfig * config, gboolean runtime);
+
+/** The same for nvdsevihealth: the same format, with its own keys. */
+gboolean nvdsevi_parse_config_file (GstElement * element,
+    const gchar * cfg_file_path, GstNvDsEviHealthConfig * config,
+    gboolean runtime);
 
 /**
  * Fills @a zone (grid_w x grid_h bytes) with 0 for every cell that touches a

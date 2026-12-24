@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# A key of nvdsevigate that nvdsevihealth does not have.
+property:
+  black-ms: 2000
+
+source-0:
+  hold-ms: 500

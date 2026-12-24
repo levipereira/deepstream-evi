@@ -20,9 +20,9 @@
  *        with the same settings must give the same configuration and the same
  *        errors.
  *
- * Needs GStreamer and yaml-cpp, but no GPU: the parser runs on a stand-in
- * element with the properties the files use, not on nvdsevigate, and no
- * GStreamer plugin is loaded.
+ * Needs GStreamer and yaml-cpp, but no GPU: the parser runs on stand-in
+ * elements with the properties the files use, not on nvdsevigate and
+ * nvdsevihealth, and no GStreamer plugin is loaded.
  */
 
 #include <gst/gst.h>
@@ -35,8 +35,6 @@
 #include <vector>
 
 #include "nvdsevi_property_parser.h"
-
-GST_DEBUG_CATEGORY (gst_nvdsevigate_debug);
 
 static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { std::printf ("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
@@ -144,6 +142,39 @@ test_element_init (TestElement *)
 {
 }
 
+/* Takes the errors and warnings posted on @a bus while the file @a path was
+ * parsed, and the reason given in the last one. */
+static void
+collect_messages (GstBus * bus, const gchar * path, guint * errors,
+    guint * warnings, std::string * reason)
+{
+  GstMessage *msg;
+
+  while ((msg = gst_bus_pop (bus))) {
+    GError *error = NULL;
+    gchar *debug = NULL;
+
+    if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR) {
+      gst_message_parse_error (msg, &error, &debug);
+      (*errors)++;
+    } else if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_WARNING) {
+      gst_message_parse_warning (msg, &error, &debug);
+      (*warnings)++;
+    }
+    if (debug) {
+      /* "file(line): function (): /element:\nreason" */
+      const gchar *text = std::strstr (debug, ":\n");
+      *reason = text ? text + 2 : debug;
+      const size_t at = reason->find (path);
+      if (at != std::string::npos)
+        reason->replace (at, std::strlen (path), "<file>");
+    }
+    g_clear_error (&error);
+    g_free (debug);
+    gst_message_unref (msg);
+  }
+}
+
 /** What parsing a file did. */
 struct Result
 {
@@ -174,7 +205,6 @@ parse (const gchar * path, gboolean runtime = FALSE)
   GstElement *element =
       GST_ELEMENT (g_object_new (test_element_get_type (), NULL));
   GstBus *bus = gst_bus_new ();
-  GstMessage *msg;
 
   gst_object_ref_sink (element);
   gst_element_set_bus (element, bus);
@@ -185,30 +215,7 @@ parse (const gchar * path, gboolean runtime = FALSE)
   r.ratio = ((TestElement *) element)->ratio;
   std::memcpy (r.values, ((TestElement *) element)->values, sizeof (r.values));
 
-  while ((msg = gst_bus_pop (bus))) {
-    GError *error = NULL;
-    gchar *debug = NULL;
-
-    if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR) {
-      gst_message_parse_error (msg, &error, &debug);
-      r.errors++;
-    } else if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_WARNING) {
-      gst_message_parse_warning (msg, &error, &debug);
-      r.warnings++;
-    }
-    if (debug) {
-      /* "file(line): function (): /element:\nreason" */
-      const gchar *text = std::strstr (debug, ":\n");
-      r.reason = text ? text + 2 : debug;
-      const size_t at = r.reason.find (path);
-      if (at != std::string::npos)
-        r.reason.replace (at, std::strlen (path), "<file>");
-    }
-    g_clear_error (&error);
-    g_free (debug);
-    gst_message_unref (msg);
-  }
-
+  collect_messages (bus, path, &r.errors, &r.warnings, &r.reason);
   if (r.ok) {
     CHECK (r.errors == 0 && r.warnings == 0);
   } else {
@@ -279,6 +286,373 @@ same (const Result & a, const Result & b)
   return true;
 }
 
+/* Stand-in for nvdsevihealth: its properties, with the ranges they have
+ * there. */
+enum
+{
+  HEALTH_PROP_0,
+  HEALTH_PROP_ENABLE,
+  HEALTH_PROP_HEALTH_EVENTS,
+  HEALTH_PROP_COVERED_RATIO,
+  HEALTH_PROP_FIRST_UINT
+};
+
+static const UintProperty health_properties[] = {
+  { "cell-size", 256, GST_PARAM_MUTABLE_READY },
+  { "interval-ms", 60000, GST_PARAM_MUTABLE_PLAYING },
+  { "black-level", 255, GST_PARAM_MUTABLE_PLAYING },
+  { "black-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
+  { "white-level", 255, GST_PARAM_MUTABLE_PLAYING },
+  { "white-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
+  { "covered-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
+  { "frozen-max-cells", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
+  { "frozen-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
+  { "signal-timeout-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
+  { "clear-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
+  { "learn-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
+  { "baseline-tau-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
+  { "stats-interval", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING }
+};
+
+struct HealthValues
+{
+  gboolean enable;
+  gboolean health_events;
+  gdouble covered_ratio;
+  guint values[G_N_ELEMENTS (health_properties)];
+};
+
+struct TestHealth
+{
+  GstElement parent;
+  HealthValues v;
+};
+
+struct TestHealthClass
+{
+  GstElementClass parent_class;
+};
+
+G_DEFINE_TYPE (TestHealth, test_health, GST_TYPE_ELEMENT);
+
+static void
+test_health_set_property (GObject * object, guint id, const GValue * value,
+    GParamSpec *)
+{
+  HealthValues & v = ((TestHealth *) object)->v;
+
+  if (id == HEALTH_PROP_ENABLE)
+    v.enable = g_value_get_boolean (value);
+  else if (id == HEALTH_PROP_HEALTH_EVENTS)
+    v.health_events = g_value_get_boolean (value);
+  else if (id == HEALTH_PROP_COVERED_RATIO)
+    v.covered_ratio = g_value_get_double (value);
+  else
+    v.values[id - HEALTH_PROP_FIRST_UINT] = g_value_get_uint (value);
+}
+
+static void
+test_health_get_property (GObject * object, guint id, GValue * value,
+    GParamSpec *)
+{
+  const HealthValues & v = ((TestHealth *) object)->v;
+
+  if (id == HEALTH_PROP_ENABLE)
+    g_value_set_boolean (value, v.enable);
+  else if (id == HEALTH_PROP_HEALTH_EVENTS)
+    g_value_set_boolean (value, v.health_events);
+  else if (id == HEALTH_PROP_COVERED_RATIO)
+    g_value_set_double (value, v.covered_ratio);
+  else
+    g_value_set_uint (value, v.values[id - HEALTH_PROP_FIRST_UINT]);
+}
+
+static void
+test_health_class_init (TestHealthClass * klass)
+{
+  GObjectClass *gobject_class = G_OBJECT_CLASS (klass);
+  const GParamFlags rw = (GParamFlags) (G_PARAM_READWRITE |
+      G_PARAM_STATIC_STRINGS | GST_PARAM_MUTABLE_PLAYING);
+
+  gobject_class->set_property = test_health_set_property;
+  gobject_class->get_property = test_health_get_property;
+  g_object_class_install_property (gobject_class, HEALTH_PROP_ENABLE,
+      g_param_spec_boolean ("enable", "", "", FALSE, rw));
+  g_object_class_install_property (gobject_class, HEALTH_PROP_HEALTH_EVENTS,
+      g_param_spec_boolean ("health-events", "", "", FALSE, rw));
+  g_object_class_install_property (gobject_class, HEALTH_PROP_COVERED_RATIO,
+      g_param_spec_double ("covered-ratio", "", "", 0.0, 1.0, 0.0, rw));
+  for (guint i = 0; i < G_N_ELEMENTS (health_properties); i++)
+    g_object_class_install_property (gobject_class, HEALTH_PROP_FIRST_UINT + i,
+        g_param_spec_uint (health_properties[i].name, "", "",
+            g_strcmp0 (health_properties[i].name, "baseline-tau-ms") ? 0 : 1,
+            health_properties[i].max, 1, (GParamFlags) (G_PARAM_READWRITE |
+                G_PARAM_STATIC_STRINGS | health_properties[i].mutability)));
+}
+
+static void
+test_health_init (TestHealth *)
+{
+}
+
+/** What parsing a file of nvdsevihealth did. */
+struct HealthFile
+{
+  gboolean ok = FALSE;
+  GstNvDsEviHealthConfig config;
+  HealthValues v;
+  std::string reason;
+
+  guint value (const gchar * name) const
+  {
+    for (guint i = 0; i < G_N_ELEMENTS (health_properties); i++) {
+      if (!g_strcmp0 (health_properties[i].name, name))
+        return v.values[i];
+    }
+    return G_MAXUINT;
+  }
+};
+
+static HealthFile
+parse_health (const gchar * path, gboolean runtime = FALSE)
+{
+  HealthFile r;
+  TestHealth *element =
+      (TestHealth *) g_object_new (test_health_get_type (), NULL);
+  GstBus *bus = gst_bus_new ();
+  guint errors = 0, warnings = 0;
+
+  gst_object_ref_sink (element);
+  gst_element_set_bus (GST_ELEMENT (element), bus);
+  r.config.config_width = 12345;
+  r.ok = nvdsevi_parse_config_file (GST_ELEMENT (element), path, &r.config,
+      runtime);
+  r.v = element->v;
+  collect_messages (bus, path, &errors, &warnings, &r.reason);
+
+  CHECK (errors == (r.ok || runtime ? 0u : 1u));
+  CHECK (warnings == (r.ok || !runtime ? 0u : 1u));
+  if (!r.ok) {
+    /* A failure leaves everything as it was. */
+    HealthValues zero;
+    std::memset (&zero, 0, sizeof (zero));
+    CHECK (r.config.config_width == 12345 && r.config.sources.empty ());
+    CHECK (r.v.enable == zero.enable &&
+        r.v.health_events == zero.health_events &&
+        r.v.covered_ratio == zero.covered_ratio &&
+        !std::memcmp (r.v.values, zero.values, sizeof (zero.values)));
+  }
+  gst_element_set_bus (GST_ELEMENT (element), NULL);
+  gst_object_unref (bus);
+  gst_object_unref (element);
+  return r;
+}
+
+static HealthFile
+parse_health_text (const std::string & text, const char *extension,
+    gboolean runtime = FALSE)
+{
+  const std::string path = tmp_dir + "/health" + extension;
+
+  CHECK (g_file_set_contents (path.c_str (), text.data (),
+          (gssize) text.size (), NULL));
+  HealthFile r = parse_health (path.c_str (), runtime);
+  g_unlink (path.c_str ());
+  return r;
+}
+
+static bool
+same (const HealthFile & a, const HealthFile & b)
+{
+  if (a.ok != b.ok || a.reason != b.reason || a.v.enable != b.v.enable ||
+      a.v.health_events != b.v.health_events ||
+      a.v.covered_ratio != b.v.covered_ratio ||
+      std::memcmp (a.v.values, b.v.values, sizeof (a.v.values)) ||
+      a.config.config_width != b.config.config_width ||
+      a.config.config_height != b.config.config_height ||
+      a.config.sources.size () != b.config.sources.size ()) {
+    std::printf ("  key file: ok=%d %s\n  YAML:     ok=%d %s\n", a.ok,
+        a.reason.c_str (), b.ok, b.reason.c_str ());
+    return false;
+  }
+  for (const auto & s : a.config.sources) {
+    auto it = b.config.sources.find (s.first);
+    if (it == b.config.sources.end ())
+      return false;
+    const GstNvDsEviHealthSourceConfig & x = s.second, & y = it->second;
+    const evi::HealthConfig & h = x.health, & k = y.health;
+    if (x.enable != y.enable || x.set != y.set ||
+        x.health_events != y.health_events || x.excludes != y.excludes ||
+        h.interval_ms != k.interval_ms || h.black_level != k.black_level ||
+        h.black_ms != k.black_ms || h.white_level != k.white_level ||
+        h.white_ms != k.white_ms || h.covered_ratio != k.covered_ratio ||
+        h.covered_ms != k.covered_ms ||
+        h.frozen_max_cells != k.frozen_max_cells ||
+        h.frozen_ms != k.frozen_ms ||
+        h.signal_timeout_ms != k.signal_timeout_ms ||
+        h.clear_ms != k.clear_ms || h.learn_ms != k.learn_ms ||
+        h.baseline_tau_ms != k.baseline_tau_ms)
+      return false;
+  }
+  return true;
+}
+
+/* The files of nvdsevihealth: the parser is the same, the keys are not. */
+static void
+test_health_files ()
+{
+  for (const std::string name : { "../configs/config_nvdsevihealth",
+        "configs/config_test_health", "configs/config_test_health_bad_key" }) {
+    const HealthFile ini = parse_health ((name + ".txt").c_str ());
+    const HealthFile yaml = parse_health ((name + ".yml").c_str ());
+
+    CHECK (ini.ok == (name.find ("_bad_") == std::string::npos));
+    CHECK (same (ini, yaml));
+    std::printf ("%s.yml: %s\n", name.c_str (),
+        yaml.ok ? "ok" : yaml.reason.c_str ());
+  }
+
+  /* The sample file, value by value. */
+  {
+    const HealthFile r = parse_health ("../configs/config_nvdsevihealth.yml");
+
+    CHECK (r.ok && r.v.enable && r.value ("interval-ms") == 500);
+    CHECK (r.value ("frozen-ms") == 10000);
+    CHECK (r.config.config_width == 1920 && r.config.config_height == 1080);
+    CHECK (r.config.sources.size () == 4);
+    CHECK (r.config.sources.at (0).excludes.size () == 1 &&
+        r.config.sources.at (0).set == 0);
+    CHECK (r.config.sources.at (1).set == (NVDSEVI_HEALTH_SET_BLACK_MS |
+            NVDSEVI_HEALTH_SET_COVERED_MS));
+    CHECK (r.config.sources.at (1).health.black_ms == 0 &&
+        r.config.sources.at (1).health.covered_ms == 0);
+    CHECK (r.config.sources.at (2).health.signal_timeout_ms == 60000);
+    CHECK (r.config.sources.at (3).set == NVDSEVI_HEALTH_SET_FROZEN_MS);
+  }
+
+  /* Every key, in both groups: each number arrives where it belongs. */
+  static const struct
+  {
+    const char *key;
+    guint bit;
+    uint64_t evi::HealthConfig::*ms;
+    uint32_t evi::HealthConfig::*number;
+  } keys[] = {
+    { "interval-ms", NVDSEVI_HEALTH_SET_INTERVAL_MS,
+      &evi::HealthConfig::interval_ms, nullptr },
+    { "black-level", NVDSEVI_HEALTH_SET_BLACK_LEVEL, nullptr,
+      &evi::HealthConfig::black_level },
+    { "black-ms", NVDSEVI_HEALTH_SET_BLACK_MS, &evi::HealthConfig::black_ms,
+      nullptr },
+    { "white-level", NVDSEVI_HEALTH_SET_WHITE_LEVEL, nullptr,
+      &evi::HealthConfig::white_level },
+    { "white-ms", NVDSEVI_HEALTH_SET_WHITE_MS, &evi::HealthConfig::white_ms,
+      nullptr },
+    { "covered-ms", NVDSEVI_HEALTH_SET_COVERED_MS,
+      &evi::HealthConfig::covered_ms, nullptr },
+    { "frozen-max-cells", NVDSEVI_HEALTH_SET_FROZEN_MAX_CELLS, nullptr,
+      &evi::HealthConfig::frozen_max_cells },
+    { "frozen-ms", NVDSEVI_HEALTH_SET_FROZEN_MS,
+      &evi::HealthConfig::frozen_ms, nullptr },
+    { "signal-timeout-ms", NVDSEVI_HEALTH_SET_SIGNAL_TIMEOUT_MS,
+      &evi::HealthConfig::signal_timeout_ms, nullptr },
+    { "clear-ms", NVDSEVI_HEALTH_SET_CLEAR_MS, &evi::HealthConfig::clear_ms,
+      nullptr },
+    { "learn-ms", NVDSEVI_HEALTH_SET_LEARN_MS, &evi::HealthConfig::learn_ms,
+      nullptr },
+    { "baseline-tau-ms", NVDSEVI_HEALTH_SET_BASELINE_TAU_MS,
+      &evi::HealthConfig::baseline_tau_ms, nullptr }
+  };
+  for (const auto & k : keys) {
+    const std::string key = k.key;
+    const HealthFile ini = parse_health_text ("[property]\n" + key +
+        "=101\n[source-7]\n" + key + "=77\n", ".txt");
+    const HealthFile yaml = parse_health_text ("property:\n  " + key +
+        ": 101\nsource-7:\n  " + key + ": 77\n", ".yml");
+
+    CHECK (ini.ok && same (ini, yaml) && ini.value (k.key) == 101);
+    if (!ini.ok)
+      continue;
+    const GstNvDsEviHealthSourceConfig & src = ini.config.sources.at (7);
+    evi::HealthConfig expected;
+    if (k.ms)
+      expected.*k.ms = 77;
+    else
+      expected.*k.number = 77;
+    CHECK (src.set == k.bit && src.enable);
+    /* Nothing else moved. */
+    HealthFile other = ini;
+    other.config.sources[7].health = expected;
+    CHECK (same (ini, other));
+  }
+
+  static const struct
+  {
+    bool ok;
+    const char *ini;
+    const char *yaml;
+  } pairs[] = {
+    { true, "[property]\nhealth-events=0\ncovered-ratio=0.5\n[source-0]\n"
+      "enable=0\nhealth-events=1\ncovered-ratio=0.125\n",
+      "property:\n  health-events: 0\n  covered-ratio: 0.5\nsource-0:\n"
+      "  enable: 0\n  health-events: 1\n  covered-ratio: 0.125\n" },
+    { true, "[property]\n[source-0]\nexclude-clock=0;0;9;0;9;9\nblack-ms=0\n",
+      "property:\nsource-0:\n  exclude-clock: 0;0;9;0;9;9\n"
+      "  black-ms: 0\n" },
+    { true, "[property]\ninterval-ms=60000\nblack-level=0\n",
+      "property:\n  interval-ms: 60000\n  black-level: 0\n" },
+    { false, "[property]\ninterval-ms=60001\n",
+      "property:\n  interval-ms: 60001\n" },
+    { false, "[property]\n[source-0]\ninterval-ms=60001\n",
+      "property:\nsource-0:\n  interval-ms: 60001\n" },
+    { false, "[property]\n[source-0]\nwhite-level=256\n",
+      "property:\nsource-0:\n  white-level: 256\n" },
+    { false, "[property]\n[source-0]\ncovered-ratio=1.01\n",
+      "property:\nsource-0:\n  covered-ratio: 1.01\n" },
+    { false, "[property]\n[source-0]\ncovered-ratio=nan\n",
+      "property:\nsource-0:\n  covered-ratio: nan\n" },
+    { false, "[property]\n[source-0]\nblack-ms=-1\n",
+      "property:\nsource-0:\n  black-ms: -1\n" },
+    { false, "[property]\n[source-0]\nfrozen-ms=4294967296\n",
+      "property:\nsource-0:\n  frozen-ms: 4294967296\n" },
+    { false, "[property]\n[source-0]\nfrozen-ms=1.5\n",
+      "property:\nsource-0:\n  frozen-ms: 1.5\n" },
+    { false, "[property]\n[source-0]\nbaseline-tau-ms=0\n",
+      "property:\nsource-0:\n  baseline-tau-ms: 0\n" },
+    { false, "[property]\n[source-0]\nhealth-events=2\n",
+      "property:\nsource-0:\n  health-events: 2\n" },
+    { false, "[property]\n[source-0]\nfrozen=1\n",
+      "property:\nsource-0:\n  frozen: 1\n" },
+    /* Properties of the element that are not per source, and keys of
+     * nvdsevigate. */
+    { false, "[property]\n[source-0]\nstats-interval=1\n",
+      "property:\nsource-0:\n  stats-interval: 1\n" },
+    { false, "[property]\nhold-ms=1\n", "property:\n  hold-ms: 1\n" },
+    { false, "[property]\n[source-0]\nhold-ms=1\n",
+      "property:\nsource-0:\n  hold-ms: 1\n" },
+    { false, "[property]\n[source-0]\nactivity-events=1\n",
+      "property:\nsource-0:\n  activity-events: 1\n" },
+    { false, "[property]\nblack-ms=7\n[source-0]\nblack=1\n",
+      "property:\n  black-ms: 7\nsource-0:\n  black: 1\n" }
+  };
+  for (const auto & p : pairs) {
+    const HealthFile ini = parse_health_text (p.ini, ".txt");
+
+    if (ini.ok != p.ok || !same (ini, parse_health_text (p.yaml, ".yaml"))) {
+      std::printf ("FAIL: the formats differ, or the result is wrong, for:\n"
+          "%s\n%s\n", p.ini, p.yaml);
+      g_fail++;
+    }
+    CHECK (same (parse_health_text (p.ini, ".txt", TRUE),
+            parse_health_text (p.yaml, ".yaml", TRUE)));
+  }
+
+  /* The keys of nvdsevihealth are not accepted for nvdsevigate either. */
+  CHECK (!parse_text ("[property]\n[source-0]\nblack-ms=1\n", ".txt").ok);
+  CHECK (!parse ("../configs/config_nvdsevihealth.txt").ok);
+  CHECK (!parse_health ("../configs/config_nvdsevi.txt").ok);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -299,8 +673,6 @@ main (int argc, char **argv)
   g_setenv ("GST_REGISTRY", registry.c_str (), TRUE);
   g_setenv ("GST_REGISTRY_1_0", registry.c_str (), TRUE);
   gst_init (&argc, &argv);
-  GST_DEBUG_CATEGORY_INIT (gst_nvdsevigate_debug, "nvdsevigate", 0,
-      "test_evi_config");
 
   /* The files of the repository that exist in both formats. */
   for (const std::string name : { "../configs/config_nvdsevi",
@@ -335,10 +707,20 @@ main (int argc, char **argv)
         continue;
       const bool broken = std::strstr (name, "_bad_") ||
           std::strstr (name, "_malformed");
-      const Result r = parse (path.c_str ());
-      if (r.ok == broken) {
-        std::printf ("FAIL: %s: ok=%d %s\n", path.c_str (), r.ok,
-            r.reason.c_str ());
+      gboolean ok;
+      std::string reason;
+      if (std::strstr (name, "health")) {
+        const HealthFile r = parse_health (path.c_str ());
+        ok = r.ok;
+        reason = r.reason;
+      } else {
+        const Result r = parse (path.c_str ());
+        ok = r.ok;
+        reason = r.reason;
+      }
+      if (ok == broken) {
+        std::printf ("FAIL: %s: ok=%d %s\n", path.c_str (), ok,
+            reason.c_str ());
         g_fail++;
       }
       files++;
@@ -626,6 +1008,8 @@ main (int argc, char **argv)
   CHECK (!parse_text ("property:\n", ".txt").ok);
   CHECK (parse_text ("[property]\n", "").ok);
   CHECK (parse_text ("[property]\n", ".yml.txt").ok);
+
+  test_health_files ();
 
   g_unlink (registry.c_str ());
   g_rmdir (tmp_dir.c_str ());

@@ -1,0 +1,62 @@
+################################################################################
+# SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+################################################################################
+
+# Sample configuration of the nvdsevihealth element.
+#
+# [property] sets element properties for every source. Any writable property
+# of nvdsevihealth can be used as a key; values here override the ones set on
+# the element. It is not the file of nvdsevigate: the keys are others.
+#
+# [source-N] overrides them for the source connected to nvstreammux sink_N.
+# Keys accepted in a [source-N] group:
+#   enable               0 leaves the source out: nothing is analysed or
+#                        reported, not even that it has no signal
+#   exclude-<label>      polygon of an area to ignore, as x;y;x;y;... (3 points
+#                        or more). Several exclude-<label> keys can be given.
+#                        Exclude the clock the camera draws on the picture: it
+#                        goes on over a frozen picture and hides that nothing
+#                        else changes, and its bright digits can keep a black
+#                        picture from being recognised.
+#   health-events        1: post a message when a problem of the source starts
+#                        and when it ends. 0: only the metadata tells
+#   interval-ms, black-level, black-ms, white-level, white-ms, covered-ratio,
+#   covered-ms, frozen-max-cells, frozen-ms, signal-timeout-ms, clear-ms,
+#   learn-ms, baseline-tau-ms
+# A source without a group uses the [property] values and its whole frame.
+
+[property]
+enable=1
+# Coordinate space of the exclude-<label> points. They are scaled to the frame
+# size of each source. Leave both out to give the points in frame pixels.
+config-width=1920
+config-height=1080
+# Two pictures per second of each source; all of them once something is wrong.
+interval-ms=500
+# How long each problem must last to be reported. 0 turns its detector off.
+black-ms=5000
+white-ms=5000
+covered-ms=3000
+frozen-ms=10000
+signal-timeout-ms=10000
+# How long it must be gone to be reported as over.
+clear-ms=5000
+stats-interval=0
+
+# Parking lot: the clock at the bottom right is ignored.
+[source-0]
+exclude-clock=1500;1000;1900;1000;1900;1060;1500;1060
+
+# Store room: dark whenever the lights are out, which is not a problem.
+[source-1]
+black-ms=0
+covered-ms=0
+
+# Camera on a mobile link: allow longer interruptions.
+[source-2]
+signal-timeout-ms=60000
+
+# Test pattern: the same picture all the time.
+[source-3]
+frozen-ms=0
