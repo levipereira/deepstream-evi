@@ -89,7 +89,16 @@ evi_latency: evi_latency.cpp
 	  $(shell pkg-config --libs gstreamer-1.0) \
 	  -L$(NVDS_ROOT)/lib -lnvdsgst_meta -lnvds_meta -Wl,-rpath,$(NVDS_ROOT)/lib
 
+# Tool: frames per second delivered with and without the EVI elements; see
+# scripts/measure_gpu_load.sh.
+evi_capacity: evi_capacity.cpp ../includes/nvds_evi_meta.h
+	$(CXX) -o $@ -std=c++17 -O2 -Wall -Werror -I../includes -I$(NVDS_INC_DIR) \
+	  $(shell pkg-config --cflags gstreamer-1.0) evi_capacity.cpp \
+	  $(shell pkg-config --libs gstreamer-1.0) \
+	  -L$(NVDS_ROOT)/lib -lnvdsgst_meta -lnvds_meta -Wl,-rpath,$(NVDS_ROOT)/lib
+
 clean:
-	rm -f $(TESTS) test_evi_pipeline test_evi_gating evi_tracker_compare evi_latency *.o
+	rm -f $(TESTS) test_evi_pipeline test_evi_gating evi_tracker_compare evi_latency \
+	  evi_capacity *.o
 
 .PHONY: all check check-pipeline check-gating bench clean

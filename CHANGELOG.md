@@ -12,6 +12,10 @@ properties, configuration keys and metadata may change between minor versions.
 
 ## [Unreleased]
 
+### Added
+- `tests/evi_capacity` and `scripts/measure_gpu_load.sh`: GPU load and the
+  number of streams a pipeline sustains, with and without the EVI elements.
+
 ## [0.3.1] - 2026-12-23
 
 ### Fixed

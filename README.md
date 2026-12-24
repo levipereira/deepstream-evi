@@ -634,9 +634,12 @@ make CUDA_VER=13.2 check-gating     # real gating with the sample detector
 make CUDA_VER=13.2 bench            # detector timing
 ```
 
-Two tools for runs on your own videos are built with
-`make -C tests CUDA_VER=13.2 evi_tracker_compare evi_latency`; each prints its
-usage when run without arguments.
+Three tools for runs on your own videos are built with
+`make -C tests CUDA_VER=13.2 evi_tracker_compare evi_latency evi_capacity`;
+each prints its usage when run without arguments.
+`scripts/measure_gpu_load.sh` runs `evi_capacity` with and without the EVI
+elements while `nvidia-smi` samples the card, and prints a table with the GPU
+load of a number of cameras and the number of streams the pipeline sustains.
 
 `check` needs only CUDA and a GPU. The CUDA kernels use integer arithmetic
 and must match the host reference implementation bit for bit.

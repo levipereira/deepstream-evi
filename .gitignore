@@ -10,3 +10,4 @@ out/
 tests/evi_tracker_compare
 tests/evi_latency
 __pycache__/
+tests/evi_capacity
