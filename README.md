@@ -729,29 +729,29 @@ milliseconds per batch, one run of each configuration:
 
 | | Mean | p50 | p95 | p99 |
 |---|---|---|---|---|
-| `nvdsevigate`, real time | 0.26 | 0.21 | 0.59 | 0.99 |
+| `nvdsevigate`, real time | 0.29 | 0.33 | 0.43 | 0.46 |
 | `nvdsevigate`, pipeline saturated | 0.29 | 0.18 | 0.76 | 1.22 |
-| `nvdseviungate`, real time | 0.009 | 0.007 | 0.020 | 0.024 |
+| `nvdseviungate`, real time | 0.011 | 0.011 | 0.019 | 0.034 |
 | `nvdseviungate`, pipeline saturated | 0.004 | 0.003 | 0.006 | 0.013 |
 
-| Mean time in `nvinfer` per batch | No EVI | EVI, `mode=0` | EVI, `mode=1` |
+| Time in `nvinfer` per batch | No EVI | EVI, `mode=0` | EVI, `mode=1` |
 |---|---|---|---|
-| Real time | 3.95 | 3.94 | 2.79 |
-| Pipeline saturated | 6.14 | 5.48 | 3.08 |
+| Real time, median | 3.69 | 3.67 | 2.79 |
+| Real time, mean | 4.79 | 4.66 | 3.47 |
+| Pipeline saturated, mean | 6.14 | 5.48 | 3.08 |
 
 | Mean latency of a frame, decoder to sink | No EVI | EVI, `mode=0` | EVI, `mode=1` |
 |---|---|---|---|
-| Real time | 367.3 | 367.0 | 367.2 |
 | Pipeline saturated | 38.3 | 38.3 | 26.0 |
 
-In real time the frame latency is set by the sink waiting for the clock, so
-it does not change: the elements add about a quarter of a millisecond per
-batch, and gating takes about a millisecond off `nvinfer`. With the pipeline
-saturated (files played as fast as possible) the detector is the bottleneck,
-and gating shortens the frame latency by a third. The real-time runs of this
-table were paced by the sink, and the legacy stream muxer then plays these
-recordings at another speed than their own; the times per element stand, the
-real-time frame latency is to be measured again.
+In real time the elements add about a third of a millisecond per batch, and
+gating takes about a millisecond off `nvinfer`; the means include the first
+batches, which take hundreds of milliseconds in every pipeline. With the
+pipeline saturated (files played as fast as possible) the detector is the
+bottleneck, and gating shortens the frame latency by a third. The frame
+latency in real time is not given: with files, real time is made by holding
+each frame after the decoder, and that wait is counted as latency (about
+790 ms in the three pipelines alike). It needs live cameras to be measured.
 
 GPU load (`scripts/measure_gpu_load.sh`), DeepStream 9.1, RTX 2070 SUPER with
 nothing else on it, the highway recordings (720p, 15 frames per second)
