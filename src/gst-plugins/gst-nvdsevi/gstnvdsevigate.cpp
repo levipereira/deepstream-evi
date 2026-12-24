@@ -78,7 +78,8 @@ enum
   PROP_HEARTBEAT_MS,
   PROP_BACKGROUND_TAU_MS,
   PROP_STATS_INTERVAL,
-  PROP_STATS
+  PROP_STATS,
+  PROP_SOURCE_STATS
 };
 
 #define DEFAULT_UNIQUE_ID 31
@@ -108,6 +109,12 @@ enum
 #define LINK_RETRY_BATCHES 64
 
 /* Values of input_index for frames the detector does not analyse. */
+/* A longer time between two frames of a source is not counted as time in a
+ * state. */
+#define MAX_FRAME_GAP_MS 60000
+/* "nvdsevi-source-stats" messages posted per buffer. */
+#define MAX_SOURCE_MESSAGES 64
+
 #define INDEX_UNSUPPORTED (-1)
 #define INDEX_DISABLED (-2)
 
@@ -142,6 +149,8 @@ static gboolean gst_nvdsevigate_sink_event (GstBaseTransform * btrans,
 static GstFlowReturn gst_nvdsevigate_transform_ip (GstBaseTransform * btrans,
     GstBuffer * inbuf);
 static void gst_nvdsevigate_request_reload (GstNvDsEviGate * self);
+static GstStructure *gst_nvdsevigate_source_stats_structure (GstNvDsEviGate *
+    self, guint pad_index, const GstNvDsEviSourceStats * s);
 
 static void
 gst_nvdsevigate_class_init (GstNvDsEviGateClass * klass)
@@ -310,10 +319,17 @@ gst_nvdsevigate_class_init (GstNvDsEviGateClass * klass)
           "on the bus. 0 disables the messages", 0, G_MAXUINT,
           DEFAULT_STATS_INTERVAL, rw_playing));
 
+  g_object_class_install_property (gobject_class, PROP_SOURCE_STATS,
+      g_param_spec_boolean ("source-stats", "Statistics per source",
+          "Post an \"nvdsevi-source-stats\" element message for every source "
+          "each stats-interval seconds: frames by decision and by reason, "
+          "time in each state and wake events", FALSE, rw_playing));
+
   g_object_class_install_property (gobject_class, PROP_STATS,
       g_param_spec_boxed ("stats", "Statistics",
           "Counters since start: batches, frames, frames-infer, frames-skip, "
           "frames-failsafe, frames-disabled, frames-gated, batches-compacted, "
+          "batches-shared, "
           "reports, config-reloads, linked, wake-events, global-changes, "
           "gate-us-avg, "
           "gate-us-max", GST_TYPE_STRUCTURE,
@@ -398,6 +414,9 @@ gst_nvdsevigate_init (GstNvDsEviGate * self)
   self->reports = new std::vector<GstNvDsEviReport> ();
   self->infer_flags = new std::vector<bool> ();
   self->metas = new std::vector<NvDsEviMeta *> ();
+  self->per_source = new std::map<guint, GstNvDsEviSourceStats> ();
+  self->stats_pending = new std::vector<guint> ();
+  self->source_stats = FALSE;
   memset (&self->stats, 0, sizeof (self->stats));
 }
 
@@ -422,6 +441,8 @@ gst_nvdsevigate_finalize (GObject * object)
   delete self->reports;
   delete self->infer_flags;
   delete self->metas;
+  delete self->per_source;
+  delete self->stats_pending;
   g_free (self->config_file);
   g_mutex_clear (&self->lock);
 
@@ -443,6 +464,7 @@ gst_nvdsevigate_stats_structure (GstNvDsEviGate * self)
       "frames-disabled", G_TYPE_UINT64, s->frames_disabled,
       "frames-gated", G_TYPE_UINT64, s->frames_gated,
       "batches-compacted", G_TYPE_UINT64, s->batches_compacted,
+      "batches-shared", G_TYPE_UINT64, s->batches_shared,
       "reports", G_TYPE_UINT64, s->reports,
       "config-reloads", G_TYPE_UINT64, s->config_reloads,
       "linked", G_TYPE_BOOLEAN, self->linked,
@@ -451,6 +473,50 @@ gst_nvdsevigate_stats_structure (GstNvDsEviGate * self)
       "gate-us-avg", G_TYPE_DOUBLE,
       s->batches ? s->gate_us_sum / s->batches : 0.0,
       "gate-us-max", G_TYPE_DOUBLE, s->gate_us_max, NULL);
+}
+
+/* Field names of the reasons and states, in the order of NvDsEviReason and
+ * NvDsEviState. */
+static const gchar *const reason_fields[GST_NVDSEVI_NUM_REASONS] = {
+  "warmup", "motion", "hold", "heartbeat", "global-change", "failsafe",
+  "no-change", "disabled", "object"
+};
+static const gchar *const state_fields[GST_NVDSEVI_NUM_STATES] = {
+  "warmup-ms", "active-ms", "idle-ms"
+};
+
+static GstStructure *
+gst_nvdsevigate_source_stats_structure (GstNvDsEviGate * self, guint pad_index,
+    const GstNvDsEviSourceStats * s)
+{
+  GstStructure *st = gst_structure_new ("nvdsevi-source-stats",
+      "unique-id", G_TYPE_UINT, self->unique_id,
+      "source-id", G_TYPE_UINT, s->source_id,
+      "pad-index", G_TYPE_UINT, pad_index,
+      "frames", G_TYPE_UINT64, s->frames,
+      "frames-infer", G_TYPE_UINT64, s->frames_infer,
+      "frames-skip", G_TYPE_UINT64, s->frames_skip,
+      "frames-gated", G_TYPE_UINT64, s->frames_gated,
+      "wake-events", G_TYPE_UINT64, s->wake_events,
+      "state", G_TYPE_UINT, s->state,
+      "epoch", G_TYPE_UINT, s->epoch, NULL);
+
+  for (guint i = 0; i < GST_NVDSEVI_NUM_REASONS; i++) {
+    gchar *name = g_strconcat ("frames-", reason_fields[i], NULL);
+    gst_structure_set (st, name, G_TYPE_UINT64, s->frames_reason[i], NULL);
+    g_free (name);
+    /* A source leaves IDLE for these reasons only. */
+    if (i == NVDS_EVI_REASON_MOTION || i == NVDS_EVI_REASON_GLOBAL_CHANGE ||
+        i == NVDS_EVI_REASON_FAILSAFE || i == NVDS_EVI_REASON_OBJECT) {
+      name = g_strconcat ("wakes-", reason_fields[i], NULL);
+      gst_structure_set (st, name, G_TYPE_UINT64, s->wakes_reason[i], NULL);
+      g_free (name);
+    }
+  }
+  for (guint i = 0; i < GST_NVDSEVI_NUM_STATES; i++)
+    gst_structure_set (st, state_fields[i], G_TYPE_UINT64, s->state_ms[i],
+        NULL);
+  return st;
 }
 
 static void
@@ -478,6 +544,9 @@ gst_nvdsevigate_set_property (GObject * object, guint prop_id,
       break;
     case PROP_MODE:
       self->mode = g_value_get_uint (value);
+      break;
+    case PROP_SOURCE_STATS:
+      self->source_stats = g_value_get_boolean (value);
       break;
     case PROP_DEBUG_OVERLAY:
       self->debug_overlay = g_value_get_boolean (value);
@@ -562,6 +631,9 @@ gst_nvdsevigate_get_property (GObject * object, guint prop_id,
       break;
     case PROP_MODE:
       g_value_set_uint (value, self->mode);
+      break;
+    case PROP_SOURCE_STATS:
+      g_value_set_boolean (value, self->source_stats);
       break;
     case PROP_DEBUG_OVERLAY:
       g_value_set_boolean (value, self->debug_overlay);
@@ -676,6 +748,9 @@ gst_nvdsevigate_start (GstBaseTransform * btrans)
   memset (&self->stats, 0, sizeof (self->stats));
   self->last_stats_time = g_get_monotonic_time ();
   self->warned_unsupported = FALSE;
+  self->warned_shared = FALSE;
+  self->per_source->clear ();
+  self->stats_pending->clear ();
   self->reload_config = FALSE;
   self->running = TRUE;
   return TRUE;
@@ -712,6 +787,23 @@ gst_nvdsevigate_sink_event (GstBaseTransform * btrans, GstEvent * event)
     gst_nvevent_parse_stream_eos (event, &source_id);
   else if (type == (guint) GST_NVEVENT_STREAM_RESET)
     gst_nvevent_parse_stream_reset (event, &source_id);
+
+  /* At the end of the stream the counters of every source are posted, so
+   * that runs shorter than stats-interval report too. */
+  if (GST_EVENT_TYPE (event) == GST_EVENT_EOS) {
+    std::vector<GstStructure *> msgs;
+
+    g_mutex_lock (&self->lock);
+    if (self->source_stats)
+      for (const auto & kv : *self->per_source)
+        msgs.push_back (gst_nvdsevigate_source_stats_structure (self,
+                kv.first, &kv.second));
+    self->stats_pending->clear ();
+    g_mutex_unlock (&self->lock);
+    for (GstStructure * st : msgs)
+      gst_element_post_message (GST_ELEMENT (self),
+          gst_message_new_element (GST_OBJECT (self), st));
+  }
 
   if (GST_EVENT_TYPE (event) == GST_EVENT_CUSTOM_DOWNSTREAM &&
       gst_event_has_name (event, GST_NVDSEVI_RELOAD_EVENT)) {
@@ -1126,6 +1218,8 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
   NvDsBatchMeta *batch_meta;
   NvDsMetaList *l;
   GstStructure *stats_msg = NULL;
+  std::vector<GstStructure *> source_msgs;
+  std::vector<guint> pad_indexes;
   gboolean core_ok = TRUE;
   gint64 t0, now;
   guint n = 0;
@@ -1307,6 +1401,7 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
         state.now (), index >= 0 ? (*self->inputs)[index].width : 0,
         index >= 0 ? (*self->inputs)[index].height : 0);
     self->infer_flags->push_back (d.infer);
+    pad_indexes.push_back (frame_meta->pad_index);
     self->metas->push_back (meta);
     if (self->debug_overlay) {
       auto src_it = self->config->sources.find (frame_meta->pad_index);
@@ -1330,6 +1425,43 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
       self->stats.frames_infer++;
     else
       self->stats.frames_skip++;
+    {
+      auto found = self->per_source->find (frame_meta->pad_index);
+      const guint64 t_ms = GST_CLOCK_TIME_IS_VALID (frame_meta->buf_pts) ?
+          frame_meta->buf_pts / GST_MSECOND : (guint64) (t0 / 1000);
+
+      if (found == self->per_source->end ()) {
+        GstNvDsEviSourceStats fresh;
+
+        memset (&fresh, 0, sizeof (fresh));
+        fresh.last_ms = G_MAXUINT64;
+        found = self->per_source->emplace (frame_meta->pad_index, fresh).first;
+      }
+      GstNvDsEviSourceStats & ps = found->second;
+
+      ps.source_id = frame_meta->source_id;
+      ps.frames++;
+      if (d.infer)
+        ps.frames_infer++;
+      else
+        ps.frames_skip++;
+      if ((guint) d.reason < GST_NVDSEVI_NUM_REASONS) {
+        ps.frames_reason[(guint) d.reason]++;
+        if (d.wake)
+          ps.wakes_reason[(guint) d.reason]++;
+      }
+      if (d.wake)
+        ps.wake_events++;
+      /* The time since the previous frame counts for the state the source
+       * is left in; a step back or a long gap is not stream time. */
+      if (ps.last_ms != G_MAXUINT64 && t_ms > ps.last_ms &&
+          t_ms - ps.last_ms <= MAX_FRAME_GAP_MS &&
+          (guint) d.state < GST_NVDSEVI_NUM_STATES)
+        ps.state_ms[(guint) d.state] += t_ms - ps.last_ms;
+      ps.last_ms = t_ms;
+      ps.state = (guint) d.state;
+      ps.epoch = state.epoch ();
+    }
     if (d.reason == evi::Reason::FAILSAFE) {
       self->stats.frames_failsafe++;
       if (index == INDEX_UNSUPPORTED && !self->warned_unsupported) {
@@ -1355,14 +1487,30 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
 
   /* Hide the frames that do not need inference from the inference element.
    * Only with an nvdseviungate element downstream to bring them back. */
-  if (self->mode == 1 && self->linked) {
+  if (self->mode == 1 && self->linked && !gst_buffer_is_writable (inbuf)) {
+    /* Another branch holds the same buffer (a tee before this element):
+     * moving its frames would change the batch that branch sees. The frames
+     * are marked only, and all of them are inferred. */
+    self->stats.batches_shared++;
+    if (!self->warned_shared) {
+      self->warned_shared = TRUE;
+      GST_ELEMENT_WARNING (self, STREAM, FAILED,
+          ("The buffer is shared with another branch of the pipeline; "
+              "frames are marked but not hidden from the inference element."),
+          ("Put the tee after nvdseviungate, or give each branch its own "
+              "stream muxer."));
+    }
+  } else if (self->mode == 1 && self->linked) {
     const guint hidden = gst_nvdsevi_batch_compact (surf, batch_meta,
         *self->infer_flags);
 
     if (hidden > 0) {
-      for (size_t i = 0; i < self->metas->size (); i++)
-        if (!(*self->infer_flags)[i])
-          (*self->metas)[i]->gated = TRUE;
+      for (size_t i = 0; i < self->metas->size (); i++) {
+        if ((*self->infer_flags)[i])
+          continue;
+        (*self->metas)[i]->gated = TRUE;
+        (*self->per_source)[pad_indexes[i]].frames_gated++;
+      }
       self->stats.frames_gated += hidden;
       self->stats.batches_compacted++;
     }
@@ -1378,6 +1526,22 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
       (gint64) self->stats_interval * G_USEC_PER_SEC) {
     self->last_stats_time = now;
     stats_msg = gst_nvdsevigate_stats_structure (self);
+    if (self->source_stats) {
+      self->stats_pending->clear ();
+      for (const auto & kv : *self->per_source)
+        self->stats_pending->push_back (kv.first);
+    }
+  }
+  /* A limited number per buffer; the rest goes with the next buffers. */
+  while (!self->stats_pending->empty () &&
+      source_msgs.size () < MAX_SOURCE_MESSAGES) {
+    const guint pad_index = self->stats_pending->back ();
+    auto found = self->per_source->find (pad_index);
+
+    self->stats_pending->pop_back ();
+    if (found != self->per_source->end ())
+      source_msgs.push_back (gst_nvdsevigate_source_stats_structure (self,
+              pad_index, &found->second));
   }
   g_mutex_unlock (&self->lock);
 
@@ -1387,6 +1551,9 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
   if (stats_msg)
     gst_element_post_message (GST_ELEMENT (self),
         gst_message_new_element (GST_OBJECT (self), stats_msg));
+  for (GstStructure * st : source_msgs)
+    gst_element_post_message (GST_ELEMENT (self),
+        gst_message_new_element (GST_OBJECT (self), st));
 
   return GST_FLOW_OK;
 }

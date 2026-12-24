@@ -27,6 +27,7 @@
 #include <gst/gst.h>
 
 #include <cstdio>
+#include <string>
 #include <initializer_list>
 
 #include "gstnvdsmeta.h"
@@ -172,6 +173,81 @@ main (int argc, char **argv)
     CHECK (c.skip[0] > NUM_FRAMES / 2 && c.infer[0] > 100);
     /* The moving source is never skipped. */
     CHECK (c.skip[1] == 0 && c.infer[1] == NUM_FRAMES);
+  }
+
+  /* Counters per source, posted at the end of the stream. */
+  {
+    GstElement *pipeline = gst_parse_launch ((std::string (
+            "nvstreammux name=m batch-size=2 width=1280 height=720 "
+            "batched-push-timeout=40000 ! nvdsevigate name=gate "
+            "source-stats=1 ! fakesink sync=0 async=0 "
+            "videotestsrc pattern=smpte100 num-buffers=600 ! "
+            "video/x-raw,width=1280,height=720,framerate=30/1 ! "
+            "nvvideoconvert ! video/x-raw(memory:NVMM),format=NV12 ! "
+            "m.sink_0 videotestsrc pattern=ball num-buffers=600 ! "
+            "video/x-raw,width=1280,height=720,framerate=30/1 ! "
+            "nvvideoconvert ! video/x-raw(memory:NVMM),format=NV12 ! "
+            "m.sink_1 ")).c_str (), NULL);
+    GstBus *bus = gst_element_get_bus (pipeline);
+    guint seen = 0;
+    bool eos = false;
+
+    gst_element_set_state (pipeline, GST_STATE_PLAYING);
+    while (!eos) {
+      GstMessage *msg = gst_bus_timed_pop_filtered (bus, 120 * GST_SECOND,
+          (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR |
+              GST_MESSAGE_ELEMENT));
+      if (!msg || GST_MESSAGE_TYPE (msg) != GST_MESSAGE_ELEMENT) {
+        eos = msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS;
+        CHECK (eos);
+        if (msg)
+          gst_message_unref (msg);
+        break;
+      }
+      const GstStructure *st = gst_message_get_structure (msg);
+      if (gst_structure_has_name (st, "nvdsevi-source-stats")) {
+        static const char *reasons[] = { "frames-warmup", "frames-motion",
+          "frames-hold", "frames-heartbeat", "frames-global-change",
+          "frames-failsafe", "frames-no-change", "frames-disabled",
+          "frames-object" };
+        guint pad_index = 99;
+        guint64 frames = 0, infer = 0, skip = 0, by_reason = 0, v = 0;
+        guint64 warmup = 0, active = 0, idle = 0, wakes = 9;
+
+        gst_structure_get_uint (st, "pad-index", &pad_index);
+        gst_structure_get_uint64 (st, "frames", &frames);
+        gst_structure_get_uint64 (st, "frames-infer", &infer);
+        gst_structure_get_uint64 (st, "frames-skip", &skip);
+        for (const char *r : reasons) {
+          CHECK (gst_structure_get_uint64 (st, r, &v));
+          by_reason += v;
+        }
+        gst_structure_get_uint64 (st, "warmup-ms", &warmup);
+        gst_structure_get_uint64 (st, "active-ms", &active);
+        gst_structure_get_uint64 (st, "idle-ms", &idle);
+        gst_structure_get_uint64 (st, "wake-events", &wakes);
+        std::printf ("source stats %u: frames=%" G_GUINT64_FORMAT " infer=%"
+            G_GUINT64_FORMAT " skip=%" G_GUINT64_FORMAT " warmup-ms=%"
+            G_GUINT64_FORMAT " active-ms=%" G_GUINT64_FORMAT " idle-ms=%"
+            G_GUINT64_FORMAT " wake-events=%" G_GUINT64_FORMAT "\n",
+            pad_index, frames, infer, skip, warmup, active, idle, wakes);
+        seen |= 1u << pad_index;
+        CHECK (pad_index < 2);
+        CHECK (frames == NUM_FRAMES && infer + skip == frames);
+        CHECK (by_reason == frames);
+        /* 600 frames at 30 per second: 599 frame periods. */
+        CHECK (warmup + active + idle >= 19900 && warmup + active + idle <= 20000);
+        if (pad_index == 0)
+          CHECK (idle > 10000 && skip > NUM_FRAMES / 2);
+        else
+          CHECK (idle == 0 && skip == 0);
+      }
+      gst_message_unref (msg);
+    }
+    CHECK (seen == 3);
+    gst_element_set_state (pipeline, GST_STATE_NULL);
+    gst_object_unref (bus);
+    gst_object_unref (pipeline);
   }
 
   /* Configuration file: per-source overrides and excluded areas. */

@@ -154,9 +154,52 @@ exit_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
   return GST_PAD_PROBE_OK;
 }
 
+/* Probe on a branch that shares the buffers with the gated branch: the
+ * batch it sees must be whole. It keeps each buffer for a while, so that the
+ * gate receives buffers that are still in use here. */
+struct Other
+{
+  guint batches = 0;
+  guint bad_layout = 0;
+};
+
+static GstPadProbeReturn
+other_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  Other *o = (Other *) user_data;
+  GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER (info);
+  NvDsBatchMeta *batch_meta = gst_buffer_get_nvds_batch_meta (buf);
+  GstMapInfo map;
+  guint pos = 0;
+
+  o->batches++;
+  if (!batch_meta || !gst_buffer_map (buf, &map, GST_MAP_READ)) {
+    o->bad_layout++;
+    return GST_PAD_PROBE_OK;
+  }
+  for (int pass = 0; pass < 2; pass++) {
+    NvBufSurface *surf = (NvBufSurface *) map.data;
+    const guint n = g_list_length (batch_meta->frame_meta_list);
+
+    if (n != batch_meta->num_frames_in_batch || n != surf->numFilled)
+      o->bad_layout++;
+    pos = 0;
+    for (NvDsMetaList * l = batch_meta->frame_meta_list; l; l = l->next, pos++)
+      if (((NvDsFrameMeta *) l->data)->batch_id != pos)
+        o->bad_layout++;
+    /* Look again after the gated branch had time to work on the buffer. */
+    if (!pass)
+      g_usleep (4000);
+  }
+  gst_buffer_unmap (buf, &map);
+  return GST_PAD_PROBE_OK;
+}
+
 struct Result
 {
   Counters c;
+  Other other;
+  guint64 gate_batches_shared = 0;
   guint64 gate_frames_gated = 0;
   guint64 gate_batches_compacted = 0;
   gboolean gate_linked = FALSE;
@@ -184,6 +227,14 @@ run (const std::string & desc, bool has_ungate, Result * r)
   pad = gst_element_get_static_pad (sink, "sink");
   gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, exit_probe, &r->c, NULL);
   gst_object_unref (pad);
+  GstElement *other = gst_bin_get_by_name (GST_BIN (pipeline), "other");
+  if (other) {
+    pad = gst_element_get_static_pad (other, "sink");
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, other_probe, &r->other,
+        NULL);
+    gst_object_unref (pad);
+    gst_object_unref (other);
+  }
 
   gst_element_set_state (pipeline, GST_STATE_PLAYING);
   GstBus *bus = gst_element_get_bus (pipeline);
@@ -207,6 +258,7 @@ run (const std::string & desc, bool has_ungate, Result * r)
   gst_structure_get_uint64 (stats, "frames-gated", &r->gate_frames_gated);
   gst_structure_get_uint64 (stats, "batches-compacted",
       &r->gate_batches_compacted);
+  gst_structure_get_uint64 (stats, "batches-shared", &r->gate_batches_shared);
   gst_structure_get_boolean (stats, "linked", &r->gate_linked);
   gst_structure_free (stats);
   if (has_ungate) {
@@ -414,6 +466,32 @@ main (int argc, char **argv)
         global, 1);
     check_integrity (global);
     CHECK (global.c.skip[0] > 600);
+  }
+
+  /* 5. A tee before the gate: the other branch holds the same buffers, so
+   *    the gate must not move their frames. */
+  {
+    Result r;
+    run (mux + "tee name=t t. ! queue ! nvdsevigate name=gate mode=1 ! " +
+        infer + "! nvdseviungate name=ungate ! "
+        "fakesink name=sink sync=0 async=0 "
+        "t. ! queue ! fakesink name=other sync=0 async=0 " +
+        still_pattern + "m.sink_0 " + traffic + "m.sink_1 " +
+        still_pattern + "m.sink_2 " + still_pattern + "m.sink_3 ", true, &r);
+    print ("5. tee before the gate", r, 4);
+    std::printf ("  other branch: batches=%u bad-layout=%u | gate: "
+        "batches-shared=%" G_GUINT64_FORMAT "\n", r.other.batches,
+        r.other.bad_layout, r.gate_batches_shared);
+    CHECK (r.eos && r.gate_linked);
+    for (guint s = 0; s < 4; s++)
+      CHECK (r.c.frames[s] == 900);
+    CHECK (r.c.missing_meta == 0 && r.c.out_of_order == 0);
+    CHECK (r.c.wrong_surface == 0 && r.c.bad_layout == 0);
+    CHECK (r.ungate_violations == 0);
+    /* The other branch saw every batch whole. */
+    CHECK (r.other.batches > 800 && r.other.bad_layout == 0);
+    /* Buffers in use by the other branch were left alone. */
+    CHECK (r.gate_batches_shared > 0);
   }
 
   std::printf ("test_evi_gating: %s\n", g_fail ? "FAILED" : "PASSED");

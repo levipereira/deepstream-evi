@@ -24,6 +24,19 @@ properties, configuration keys and metadata may change between minor versions.
 - `tests/evi_capacity` and `scripts/measure_gpu_load.sh`: GPU load and the
   number of streams a pipeline sustains, with and without the EVI elements.
   The README has the first figures (highway recordings, sample detector).
+- `nvdsevigate` property `source-stats`: an `nvdsevi-source-stats` bus
+  message per source each `stats-interval` seconds and at the end of the
+  stream, with frames by decision and by reason, time in each state and wake
+  events.
+
+### Fixed
+- With a `tee` before `nvdsevigate`, hiding frames rearranged a batch that
+  another branch was also reading. The gate now leaves a buffer that is in
+  use elsewhere untouched: its frames are all inferred, the new counter
+  `batches-shared` counts them and a warning is posted once.
+- The real-time runs of `tests/evi_latency` did not play the recordings at
+  their own speed; the real-time frame latency published with 0.3.1 was an
+  artefact of that and was removed from the README.
 
 ## [0.3.1] - 2026-12-23
 

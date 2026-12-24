@@ -20,6 +20,7 @@
 #include <gst/gst.h>
 #include <gst/base/gstbasetransform.h>
 
+#include <map>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -56,6 +57,7 @@ typedef struct
   guint64 frames_disabled;
   guint64 frames_gated;
   guint64 batches_compacted;
+  guint64 batches_shared;
   guint64 reports;
   guint64 config_reloads;
   guint64 wake_events;
@@ -63,6 +65,30 @@ typedef struct
   gdouble gate_us_sum;
   gdouble gate_us_max;
 } GstNvDsEviGateStats;
+
+#define GST_NVDSEVI_NUM_REASONS 9
+#define GST_NVDSEVI_NUM_STATES 3
+
+/** Counters of one source, posted as "nvdsevi-source-stats" messages. */
+typedef struct
+{
+  guint source_id;
+  guint64 frames;
+  guint64 frames_infer;
+  guint64 frames_skip;
+  guint64 frames_gated;
+  /** Frames by reason of the decision (NvDsEviReason). */
+  guint64 frames_reason[GST_NVDSEVI_NUM_REASONS];
+  /** Stream time spent in each state (NvDsEviState), in milliseconds. */
+  guint64 state_ms[GST_NVDSEVI_NUM_STATES];
+  guint64 wake_events;
+  /** Times the source left IDLE, by reason. */
+  guint64 wakes_reason[GST_NVDSEVI_NUM_REASONS];
+  guint state;
+  guint epoch;
+  /** Timestamp of the last frame, in milliseconds; G_MAXUINT64 if none. */
+  guint64 last_ms;
+} GstNvDsEviSourceStats;
 
 struct _GstNvDsEviGate
 {
@@ -83,6 +109,7 @@ struct _GstNvDsEviGate
   guint mode;
   gboolean debug_overlay;
   gboolean exclusion_as_exit;
+  gboolean source_stats;
   gchar *config_file;
   evi::StateConfig state_config;
 
@@ -127,6 +154,11 @@ struct _GstNvDsEviGate
   GstNvDsEviGateStats stats;
   gint64 last_stats_time;
   gboolean warned_unsupported;
+  gboolean warned_shared;
+  /* Counters per source (pad index), and the sources whose message of the
+   * current interval is still to be posted. */
+  std::map<guint, GstNvDsEviSourceStats> *per_source;
+  std::vector<guint> *stats_pending;
 };
 
 struct _GstNvDsEviGateClass

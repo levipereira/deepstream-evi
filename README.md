@@ -330,6 +330,7 @@ forever; restrict presence with `operate-on-class-ids`.
 | `feedback-timeout-ms` | Time without inference results after which a source is inferred on every frame ¹ ² | Milliseconds | 5000 |
 | `background-tau-ms` | Time constant of the background model. A cell that stays strongly changed for 4 times this long is absorbed into it ¹ | Milliseconds | 10000 |
 | `stats-interval` | Seconds between `nvdsevi-stats` bus messages; 0 disables | Seconds | 0 |
+| `source-stats` | Post an `nvdsevi-source-stats` bus message for every source each `stats-interval` seconds and at the end of the stream | Boolean | false |
 | `stats` | Counters since start (read only) | GstStructure | |
 
 ¹ Can be overridden per source in the configuration file.
@@ -343,8 +344,25 @@ while playing, and take effect on the next buffer. See
 
 `stats` and the `nvdsevi-stats` message carry `frames`, `frames-infer`,
 `frames-skip`, `frames-gated` (really hidden from the detector),
-`batches-compacted`, `frames-failsafe`, `frames-disabled`, `reports`, `linked`,
-`wake-events`, `global-changes`, `gate-us-avg` and `gate-us-max`.
+`batches-compacted`, `batches-shared` (see [Limitations](#limitations)),
+`frames-failsafe`, `frames-disabled`, `reports`, `linked`, `wake-events`,
+`global-changes`, `gate-us-avg` and `gate-us-max`.
+
+With `source-stats=1` each source gets an `nvdsevi-source-stats` message of
+its own, for a dashboard or for tuning thresholds and excluded areas camera
+by camera. All counters are since the element started:
+
+| Field | Meaning |
+|---|---|
+| `unique-id`, `source-id`, `pad-index` | The element and the source |
+| `frames`, `frames-infer`, `frames-skip`, `frames-gated` | As in `nvdsevi-stats`, for this source |
+| `frames-warmup`, `frames-motion`, `frames-hold`, `frames-object`, `frames-heartbeat`, `frames-global-change`, `frames-failsafe`, `frames-no-change`, `frames-disabled` | Frames by reason of the decision; they add up to `frames` |
+| `warmup-ms`, `active-ms`, `idle-ms` | Stream time in each state, from the timestamps of the frames |
+| `wake-events`, `wakes-motion`, `wakes-object`, `wakes-global-change`, `wakes-failsafe` | Times the source left the idle state, in total and by reason |
+| `state`, `epoch` | State on the last frame (0 warm-up, 1 active, 2 idle) and life of the source |
+
+At most 64 of these messages are posted per buffer; with more sources the
+rest follows on the next buffers.
 
 ### nvdseviungate
 
@@ -648,8 +666,9 @@ and must match the host reference implementation bit for bit.
 DeepStream sample detector and verifies that every frame of every source
 reaches the end once, in order and on the surface it entered with; that a
 frame is inferred if and only if the gate asked for it; that a motionless
-picture with vehicles is never put to sleep; and that no source sleeps when
-inference results stop arriving. The first run builds the TensorRT engine.
+picture with vehicles is never put to sleep; that no source sleeps when
+inference results stop arriving; and that a branch sharing the buffers
+through a `tee` before the gate sees every batch whole. The first run builds the TensorRT engine.
 
 ### Measured
 
@@ -806,6 +825,14 @@ them, and neither was measured.
   `mode=0` with it.
 - Only the primary detector is gated. Secondary classifiers need no gating,
   since they do nothing on a frame without objects.
+- No `tee` between the stream muxer and `nvdseviungate`. Hiding frames
+  rearranges the batch in the buffer itself, and another branch holding the
+  same buffer would see it rearranged. With a `tee` before `nvdsevigate` the
+  element notices that the buffer is in use elsewhere, leaves it alone
+  (every frame is inferred, `batches-shared` counts them) and posts a warning
+  once. A `tee` between `nvdsevigate` and `nvdseviungate` cannot be detected
+  from the gate: put it after `nvdseviungate`, or give each branch its own
+  stream muxer.
 - State is keyed by the mux `pad_index`; sources with a pad index of
   `max-sources` or more are always inferred.
 - The object that keeps a camera awake must be one the detector reports. An
