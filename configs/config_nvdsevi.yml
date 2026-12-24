@@ -32,6 +32,13 @@
 #   threshold, noise-factor, min-cells, global-change-ratio,
 #   warmup-ms, hold-ms, object-hold-ms, heartbeat-ms, feedback-timeout-ms,
 #   background-tau-ms
+#   static-object-interval, static-object-delay-ms
+#                        off by default. With static-object-interval=4 a source
+#                        whose objects do not move is inferred on one frame
+#                        out of 5. An object that appears without a visible
+#                        change is then found up to 4 frames later. Keep it at
+#                        most a third of the maxShadowTrackingAge of the
+#                        tracker; 2 to 8 recommended.
 # A source without a group uses the property values and its whole frame.
 
 property:

@@ -69,6 +69,8 @@ static const UintProperty uint_properties[] = {
   { "heartbeat-min-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
   { "heartbeat-max-ms", 600000, GST_PARAM_MUTABLE_PLAYING },
   { "feedback-timeout-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
+  { "static-object-interval", 60, GST_PARAM_MUTABLE_PLAYING },
+  { "static-object-delay-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
   { "background-tau-ms", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING },
   { "stats-interval", G_MAXUINT, GST_PARAM_MUTABLE_PLAYING }
 };
@@ -268,6 +270,8 @@ same (const Result & a, const Result & b)
         x.state.min_cells != y.state.min_cells ||
         x.state.global_change_ratio != y.state.global_change_ratio ||
         x.state.object_hold_ms != y.state.object_hold_ms ||
+        x.state.static_interval != y.state.static_interval ||
+        x.state.static_delay_ms != y.state.static_delay_ms ||
         x.state.feedback_timeout_ms != y.state.feedback_timeout_ms)
       return false;
   }
