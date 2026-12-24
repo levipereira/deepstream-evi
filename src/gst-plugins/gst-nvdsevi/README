@@ -30,6 +30,7 @@ Testing the plugin:
 
   $ gst-inspect-1.0 nvdsevigate
   $ gst-inspect-1.0 nvdseviungate
+  $ gst-inspect-1.0 nvdsevihealth
 
   $ gst-launch-1.0 -m nvstreammux name=m batch-size=1 width=1920 height=1080 ! \
       nvdsevigate stats-interval=1 ! \
@@ -41,3 +42,12 @@ Testing the plugin:
 Per-source settings and zones of interest are given in a configuration file,
 set with the config-file property. See configs/config_nvdsevi.txt (key file)
 and configs/config_nvdsevi.yml (YAML).
+
+Camera health (black, white, covered or frozen picture, no signal) is a
+separate element with a configuration file of its own; -m prints what it
+reports. See configs/config_nvdsevihealth.txt and .yml.
+
+  $ gst-launch-1.0 -m nvstreammux name=m batch-size=1 width=1280 height=720 ! \
+      nvdsevihealth black-ms=1000 ! fakesink \
+      videotestsrc pattern=black num-buffers=100 ! nvvideoconvert ! \
+      'video/x-raw(memory:NVMM),format=NV12' ! m.sink_0

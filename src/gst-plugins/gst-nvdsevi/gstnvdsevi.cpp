@@ -22,6 +22,7 @@
 #include <gst/gst.h>
 
 #include "gstnvdsevigate.h"
+#include "gstnvdsevihealth.h"
 #include "gstnvdseviungate.h"
 
 #ifndef PACKAGE
@@ -40,7 +41,9 @@ nvdsevi_plugin_init (GstPlugin * plugin)
   return gst_element_register (plugin, "nvdsevigate", GST_RANK_PRIMARY,
       GST_TYPE_NVDSEVIGATE) &&
       gst_element_register (plugin, "nvdseviungate", GST_RANK_PRIMARY,
-      GST_TYPE_NVDSEVIUNGATE);
+      GST_TYPE_NVDSEVIUNGATE) &&
+      gst_element_register (plugin, "nvdsevihealth", GST_RANK_PRIMARY,
+      GST_TYPE_NVDSEVIHEALTH);
 }
 
 GST_PLUGIN_DEFINE (GST_VERSION_MAJOR,

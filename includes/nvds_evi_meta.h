@@ -29,6 +29,10 @@
  * frame, except while a source with exclusion-as-exit is idle, where
  * nvdseviungate sets it so that the tracker ends the targets it still holds.
  * Use infer, not bInferDone, to know whether the detector ran on a frame.
+ *
+ * The nvdsevihealth element attaches one NvDsEviHealthMeta to every
+ * NvDsFrameMeta, of type NVDS_EVI_HEALTH_FRAME_META: the problems the camera
+ * has. It reports only; no element acts on it.
  */
 
 #ifndef __NVDS_EVI_META_H__
@@ -168,6 +172,82 @@ nvds_evi_get_frame_meta (NvDsFrameMeta * frame_meta)
     NvDsUserMeta *user_meta = (NvDsUserMeta *) l->data;
     if (user_meta && user_meta->base_meta.meta_type == type)
       return (NvDsEviMeta *) user_meta->user_meta_data;
+  }
+  return NULL;
+}
+
+/** User meta type of NvDsEviHealthMeta. */
+#define NVDS_EVI_HEALTH_FRAME_META \
+    (nvds_get_user_meta_type ((gchar *) "NVDSEVI.HEALTH.FRAME.META"))
+
+/** Version of the NvDsEviHealthMeta layout. */
+#define NVDS_EVI_HEALTH_META_VERSION 1
+
+/** Problems of a camera, as bits of NvDsEviHealthMeta.problems. Bits not
+ * listed may be used by later versions. */
+typedef enum
+{
+  /** The whole picture is black. */
+  NVDS_EVI_HEALTH_BLACK = 1 << 0,
+  /** The whole picture is white: overexposed. */
+  NVDS_EVI_HEALTH_WHITE = 1 << 1,
+  /** The picture suddenly lost its detail: something covers the lens. */
+  NVDS_EVI_HEALTH_COVERED = 1 << 2,
+  /** The same picture is repeated. */
+  NVDS_EVI_HEALTH_FROZEN = 1 << 3,
+  /** The source stopped delivering frames. It has no frames to carry
+   * metadata while that lasts: the bit is seen on the first frames after it
+   * is back, until clear-ms has passed. Use the bus message. */
+  NVDS_EVI_HEALTH_NO_SIGNAL = 1 << 6
+} NvDsEviHealthProblem;
+
+/** Holds the health of the camera a frame comes from. */
+typedef struct
+{
+  /** Layout version, NVDS_EVI_HEALTH_META_VERSION. */
+  guint version;
+  /** unique-id of the nvdsevihealth element that produced the metadata. */
+  guint unique_id;
+  /** Problems reported and not ended yet, NvDsEviHealthProblem bits. */
+  guint problems;
+  /** Conditions present in the last analysed frame, confirmed or not, as the
+   * same bits. NVDS_EVI_HEALTH_NO_SIGNAL is never among them. */
+  guint suspects;
+  /** TRUE if this frame was analysed. On the others the measurements below
+   * are those of the last frame that was. */
+  gboolean analysed;
+  /** TRUE if the usual sharpness of the camera is known and the scene has
+   * enough detail: COVERED can be judged. */
+  gboolean baseline_ready;
+  /** Mean luma outside the excluded areas, 0 to 255, as encoded. */
+  guint brightness;
+  /** Standard deviation of the cell means, in grey levels. */
+  guint contrast;
+  /** Sharpness of the picture over the usual one; 0 if baseline_ready is
+   * FALSE. */
+  gfloat sharpness_ratio;
+  /** Stream time the picture has been the same, in milliseconds. */
+  guint64 frozen_ms;
+  /** Stream time of the frame, in milliseconds. */
+  guint64 timestamp_ms;
+} NvDsEviHealthMeta;
+
+/**
+ * Gets the health metadata of a frame.
+ *
+ * @param[in] frame_meta  A pointer to the frame metadata.
+ * @return  A pointer to the NvDsEviHealthMeta, or NULL if the frame has none.
+ */
+static inline NvDsEviHealthMeta *
+nvds_evi_get_health_meta (NvDsFrameMeta * frame_meta)
+{
+  NvDsMetaList *l;
+  NvDsMetaType type = NVDS_EVI_HEALTH_FRAME_META;
+
+  for (l = frame_meta->frame_user_meta_list; l != NULL; l = l->next) {
+    NvDsUserMeta *user_meta = (NvDsUserMeta *) l->data;
+    if (user_meta && user_meta->base_meta.meta_type == type)
+      return (NvDsEviHealthMeta *) user_meta->user_meta_data;
   }
   return NULL;
 }

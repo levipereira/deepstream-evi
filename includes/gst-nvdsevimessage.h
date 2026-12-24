@@ -40,6 +40,26 @@
  *                             nvdseviungate; FALSE without it). When the
  *                             source was reset, removed or ended, the results
  *                             of its last frames may be missing
+ *
+ * "nvdsevi-health" is posted by nvdsevihealth, with health-events set, when a
+ * problem of a camera starts or ends. Fields of the message structure:
+ *
+ *   unique-id, source-id, pad-index (uint)  the element and the source
+ *   problem (string)        "black", "white", "covered", "frozen" or
+ *                           "no-signal"; later versions may add others
+ *   active (boolean)        TRUE when the problem starts, FALSE when it ends
+ *   value (double)          what was measured: mean brightness (black, white),
+ *                           sharpness over the usual one (covered),
+ *                           milliseconds with the same picture (frozen) or
+ *                           without a frame (no-signal)
+ *   threshold (double)      the setting the value is compared with
+ *   timestamp-ms (uint64)   stream time of the source
+ *   ntp-timestamp (uint64)  NTP time of the frame, when the stream muxer has
+ *                           it; 0 for no-signal
+ *   duration-ms (uint64)    at the end only: time since the start message
+ *
+ * A problem also ends when its detector is turned off or the source ends, is
+ * removed or starts again; in the last three cases value and threshold are 0.
  */
 
 #ifndef __GST_NVDSEVIMESSAGE_H__
@@ -53,6 +73,7 @@ extern "C"
 #endif
 
 #define GST_NVDSEVI_MESSAGE_ACTIVITY "nvdsevi-activity"
+#define GST_NVDSEVI_MESSAGE_HEALTH "nvdsevi-health"
 
 /**
  * Determines whether a message is an Adaptive EVI activity message.
@@ -93,6 +114,52 @@ gst_nvdsevi_message_parse_activity (GstMessage * message, guint * source_id,
     return FALSE;
   s = gst_message_get_structure (message);
   return gst_structure_get_uint (s, "source-id", source_id) &&
+      gst_structure_get_boolean (s, "active", active);
+}
+
+/**
+ * Determines whether a message is an Adaptive EVI health message.
+ *
+ * @param[in] message   A pointer to the message to be checked.
+ *
+ * @return  A boolean; true if the message is a health message.
+ */
+static inline gboolean
+gst_nvdsevi_message_is_health (GstMessage * message)
+{
+  const GstStructure *s;
+
+  if (message == NULL || GST_MESSAGE_TYPE (message) != GST_MESSAGE_ELEMENT)
+    return FALSE;
+  s = gst_message_get_structure (message);
+  return s != NULL && gst_structure_has_name (s, GST_NVDSEVI_MESSAGE_HEALTH);
+}
+
+/**
+ * Parses the source, the problem and the direction of a health message. The
+ * other fields are read from the message structure.
+ *
+ * @param[in] message     A pointer to the health message.
+ * @param[out] source_id  A pointer to the source ID of the stream.
+ * @param[out] problem    A pointer to the name of the problem, which belongs
+ *                        to the message.
+ * @param[out] active     A pointer to a boolean; true when the problem
+ *                        starts, false when it ends.
+ *
+ * @return  A boolean; true if the message was parsed successfully.
+ */
+static inline gboolean
+gst_nvdsevi_message_parse_health (GstMessage * message, guint * source_id,
+    const gchar ** problem, gboolean * active)
+{
+  const GstStructure *s;
+
+  if (!gst_nvdsevi_message_is_health (message))
+    return FALSE;
+  s = gst_message_get_structure (message);
+  *problem = gst_structure_get_string (s, "problem");
+  return *problem != NULL &&
+      gst_structure_get_uint (s, "source-id", source_id) &&
       gst_structure_get_boolean (s, "active", active);
 }
 

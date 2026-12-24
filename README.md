@@ -97,6 +97,7 @@ Every frame then carries an `NvDsEviMeta` that says whether it was inferred
 and why, and the elements report how many frames they saved. The sections
 below describe each piece: [how it works](#how-it-works), the
 [properties](#gst-properties), the [configuration file](#configuration-file),
+[camera health](#camera-health),
 [trackers](#trackers) and the [measurements](#measured).
 
 ## Project status
@@ -123,6 +124,7 @@ What has not:
 - Live RTSP sources, sources added and removed at run time, long runs.
 - Fleets: the largest run had 16 sources in one batch, the same three
   recordings repeated.
+- [Camera health](#camera-health) on real cameras: only synthetic pictures.
 - A production detector, `nvinferserver`, the new stream muxer, Jetson.
 - GPU load and the number of cameras per GPU beyond single runs on one busy
   road, with the small sample detector and one card (see
@@ -778,6 +780,180 @@ if (evi && !evi->infer) {
 the end, so code built against an earlier version keeps reading the fields it
 knows.
 
+## Camera health
+
+`nvdsevihealth` is a separate, optional element that looks at each camera
+twice a second and reports when something is wrong with it. **It only
+reports**: it never drops, delays or changes a buffer, and `nvdsevigate`
+decides the same with or without it.
+
+| Problem | Reported when | Property to turn it off |
+|---|---|---|
+| `black` | 98% of the picture is darker than `black-level` for `black-ms` | `black-ms=0` |
+| `white` | 98% of the picture is at `white-level` or brighter for `white-ms` | `white-ms=0` |
+| `covered` | the picture loses most of its usual detail within a few seconds, for `covered-ms` | `covered-ms=0` |
+| `frozen` | the picture is exactly the same for `frozen-ms` | `frozen-ms=0` |
+| `no-signal` | the source stops delivering frames for `signal-timeout-ms` | `signal-timeout-ms=0` |
+
+A problem ends when its condition has been absent for `clear-ms`. More than
+one can be present: a black picture without any noise is `black` and `frozen`.
+
+```bash
+nvstreammux name=m ... ! nvdsevihealth config-file=health.txt ! \
+  nvdsevigate ... ! nvinfer ... ! nvdseviungate ... ! ...
+```
+
+Put it anywhere after `nvstreammux` and before `nvstreamdemux`, but not
+between `nvdsevigate` and `nvdseviungate`, where frames are hidden. It works
+without them.
+
+It is new and has only run on synthetic pictures, not on real cameras. Watch
+what it reports on yours before acting on it.
+
+### How it decides
+
+- **The picture** is reduced to one mean and one sharpness value per cell on
+  the GPU, as in the gate. A source with nothing wrong is analysed every
+  `interval-ms`; one that has a problem, or may have one, on every frame.
+- **`frozen`** compares the cells of two analysed pictures and wants them
+  equal. The noise of a sensor changes most cells of a scene in which nothing
+  moves, so an empty corridor is not frozen. A test pattern, a still image
+  used as a source or a slide is, and is reported.
+- **`covered`** compares the sharpness of the picture with what is usual for
+  the camera, learnt during `learn-ms` and then followed slowly
+  (`baseline-tau-ms`). Only a sudden loss counts: fog and nightfall take
+  longer. After turning a camera to another scene, emit the `reset-baseline`
+  action signal with its pad index (`G_MAXUINT` for all of them).
+- **`no-signal`** cannot use the timestamps of the source, since there are
+  none. The time without frames is measured with the timestamps of the other
+  sources, so a file played faster than real time gives the same result. If no
+  source delivers anything, no buffer reaches the element, and the wall clock
+  is used. Nothing is reported while the pipeline is paused, while an element
+  further down holds the buffer, or for a source that ended, was removed or
+  never delivered a frame. The source is back when its frames have arrived for
+  `clear-ms` without a gap as long as the timeout.
+
+### Properties of nvdsevihealth
+
+| Property | Meaning | Type and range | Default |
+|---|---|---|---|
+| `unique-id` | Identifies the element in the metadata and the messages | Unsigned integer | 32 |
+| `gpu-id` | GPU that analyses the frames; must be the one that holds them | Unsigned integer | 0 |
+| `enable` | `0`: buffers pass through untouched, without metadata, and reported problems end | Boolean | 1 |
+| `config-file` | Configuration file, see below | String | |
+| `interval-ms` | Time between two analysed frames of a source with nothing wrong; 0 analyses every frame | 0 to 60000 | 500 |
+| `black-level` | A cell is black below this mean luma. Video black is 16 | 0 to 255 | 24 |
+| `black-ms` | Time the picture must be black; 0 turns the detector off | Unsigned integer | 5000 |
+| `white-level` | A cell is white from this mean luma on. Video white is 235 | 0 to 255 | 230 |
+| `white-ms` | Time the picture must be white; 0 turns the detector off | Unsigned integer | 5000 |
+| `covered-ratio` | Fraction of the usual sharpness below which the camera is covered | 0 to 1 | 0.25 |
+| `covered-ms` | Time the camera must be covered; 0 turns the detector off | Unsigned integer | 3000 |
+| `frozen-max-cells` | Cells that may differ between two pictures that count as the same | Unsigned integer | 0 |
+| `frozen-ms` | Time the picture must stay the same; 0 turns the detector off | Unsigned integer | 10000 |
+| `signal-timeout-ms` | Time without frames after which a source has no signal; 0 turns the detector off | Unsigned integer | 10000 |
+| `clear-ms` | Time without the condition after which a problem ends | Unsigned integer | 5000 |
+| `learn-ms` | Time a new source is observed before `covered` is judged | Unsigned integer | 60000 |
+| `baseline-tau-ms` | Time constant with which the usual sharpness follows the scene | 1 or more | 3600000 |
+| `health-events` | Post `nvdsevi-health` messages | Boolean | 1 |
+| `debug-overlay` | Attach the problems and measurements as text for `nvdsosd` | Boolean | 0 |
+| `stats-interval` | Seconds between `nvdsevi-health-stats` messages; 0 posts none | Unsigned integer | 0 |
+| `source-stats` | Post `nvdsevi-health-source-stats` for each source every `stats-interval` seconds and when it ends | Boolean | 0 |
+| `max-sources`, `max-cells`, `cell-size` | As in `nvdsevigate` | | 256, 8192, 16 |
+| `stats` | Counters since start (read only) | GstStructure | |
+
+To turn a detector off use its time, as in the first table. With
+`black-level=0` or `white-level=0` a blank picture is not even recognised as
+such, and can then be reported as `covered`.
+
+### Configuration file of nvdsevihealth
+
+The same format as for `nvdsevigate` (key file or YAML, `[property]`,
+`[source-N]`, `exclude-<label>`), checked and
+[reloaded](#changing-settings-while-playing) in the same way, but a file of its
+own with its own keys. Samples:
+[`configs/config_nvdsevihealth.txt`](configs/config_nvdsevihealth.txt) and
+[`.yml`](configs/config_nvdsevihealth.yml).
+
+```ini
+[property]
+config-width=1920
+config-height=1080
+
+# The clock goes on over a frozen picture: ignore it.
+[source-0]
+exclude-clock=1500;1000;1900;1000;1900;1060;1500;1060
+
+# A store room that is dark when the lights are out.
+[source-1]
+black-ms=0
+covered-ms=0
+```
+
+A `[source-N]` group takes `enable` (`0` leaves the source out altogether),
+`exclude-<label>`, `health-events`, and every property from `interval-ms` to
+`baseline-tau-ms`.
+
+**Exclude the clock** here too. Its digits change on a frozen picture, which is
+then not recognised as frozen, and white text on more than 2% of the cells
+keeps a black picture from being black.
+
+The custom downstream event `nvdsevi-reload-config` makes both elements read
+their files again. With a `config-file` field it is for the gate only; the event
+of this element is `nvdsevi-health-reload-config`.
+
+### Metadata and messages of nvdsevihealth
+
+Every frame carries an `NvDsEviHealthMeta`
+(`nvds_evi_get_health_meta()` in `includes/nvds_evi_meta.h`), which survives
+`nvstreamdemux`:
+
+| Field | Meaning |
+|---|---|
+| `problems` | Bits (`NVDS_EVI_HEALTH_BLACK`, `_WHITE`, `_COVERED`, `_FROZEN`, `_NO_SIGNAL`) of the problems reported and not ended |
+| `suspects` | Bits of the conditions present in the last analysed frame, confirmed or not |
+| `analysed` | This frame was analysed; otherwise the values are those of the last one that was |
+| `brightness`, `contrast` | Mean and standard deviation of the cells, in grey levels |
+| `sharpness_ratio`, `baseline_ready` | Sharpness over the usual one, and whether it can be judged (0 if not) |
+| `frozen_ms` | Time the picture has been the same |
+| `version`, `unique_id`, `timestamp_ms` | Version 1, the element, and the stream time of the frame |
+
+A source without signal has no frames to carry metadata, so rely on the bus
+messages for it. An `nvdsevi-health` message is posted when a problem starts and
+when it ends:
+
+| Field | Meaning |
+|---|---|
+| `unique-id`, `source-id`, `pad-index` | The element and the source |
+| `problem` | `black`, `white`, `covered`, `frozen` or `no-signal`; later versions may add others |
+| `active` | TRUE when it starts, FALSE when it ends |
+| `value`, `threshold` | What was measured and the setting it is compared with: brightness, sharpness ratio, or milliseconds |
+| `timestamp-ms`, `ntp-timestamp` | Stream time of the source, and NTP time of the frame (0 for `no-signal`) |
+| `duration-ms` | At the end: time since the start message. It includes `clear-ms` |
+
+A problem also ends when its detector is turned off, or when the source ends, is
+removed or starts again. `gst_nvdsevi_message_is_health()` and
+`gst_nvdsevi_message_parse_health()` are in `includes/gst-nvdsevimessage.h`.
+
+`nvdsevi-health-source-stats` has the frames, the measurements and, for each
+problem, `<problem>-count` and `<problem>-active-ms`.
+
+### What it does not see
+
+- `covered`: a camera that was covered when it was added, or while the picture
+  was black; a cover with a texture of its own; part of the picture covered;
+  a loss of detail that takes longer than a few seconds. A scene in which
+  less than 5% of the cells have texture (a bare wall) is not judged.
+- Lights that go out suddenly and leave a dim picture that is not black can be
+  reported as `covered`.
+- The noise of the sensor counts as detail: with a very noisy picture or a
+  scene with little texture, a covered camera may stay above `covered-ratio`.
+- `frozen`: a frozen picture with something drawn on it that changes, unless
+  that is excluded. A decoder that adds changes of its own hides it too.
+- A camera that was moved or is out of focus: not covered yet.
+- Frames in formats or memory that the gate cannot analyse either (see
+  [Limitations](#limitations)): only their signal is watched, with a warning in
+  the log and in `frames-failed`.
+
 ## Trackers
 
 `nvtracker` goes after `nvdseviungate` and receives every frame. On a frame
@@ -856,7 +1032,8 @@ frame with a single ID. With NvSORT there was none before or after.
 ## Tests
 
 ```bash
-make CUDA_VER=13.2 check            # detector (CUDA vs host reference) and state machine
+make CUDA_VER=13.2 check            # CUDA kernels vs host reference, and state machines
+make CUDA_VER=13.2 check-health     # camera health decisions only; no GPU
 make CUDA_VER=13.2 check-config     # configuration file parser, key file vs YAML; no GPU
 make CUDA_VER=13.2 check-pipeline   # metadata on every frame, configuration file
 make CUDA_VER=13.2 check-gating     # real gating with the sample detector
@@ -876,6 +1053,11 @@ and must match the host reference implementation bit for bit.
 `check-config` needs GStreamer and yaml-cpp, but no GPU: it runs the parser
 on a stand-in element and verifies that a YAML file and a key file with the
 same settings give the same configuration, or the same error.
+
+`check-health` feeds the health decisions with scripted statistics, and with
+synthetic pictures through the host reference: each problem with its times,
+each detector off, and scenes that must not be reported (still with sensor
+noise, moving object, changes of light, fog, night with a lit window).
 
 `check-gating` runs `nvdsevigate ! nvinfer ! nvdseviungate` with the
 DeepStream sample detector and verifies that every frame of every source
@@ -1102,13 +1284,20 @@ src/gst-plugins/gst-nvdsevi/          plugin (libnvdsgst_evi.so)
   gstnvdsevi.cpp                      plugin registration
   gstnvdsevigate.{h,cpp}              nvdsevigate element
   gstnvdseviungate.{h,cpp}            nvdseviungate element
+  gstnvdsevihealth.{h,cpp}            nvdsevihealth element
   gstnvdsevi_link.{h,cpp}             gate/ungate link, batch compaction
+  gstnvdsevi_surface.{h,cpp}          which surfaces can be analysed
   nvdsevi_property_parser.{h,cpp}     configuration file parser, excluded areas
   nvdsevi_property_yaml_parser.{h,cpp}  reader of configuration files in YAML
   evi_lib/evi_core.{h,cu}             change detector (CUDA)
   evi_lib/evi_core_ref.cpp            change detector (host reference)
   evi_lib/evi_state.{h,cpp}           per-source state machine
+  evi_lib/evi_health_core.{h,cu}      camera health statistics (CUDA)
+  evi_lib/evi_health_ref.cpp          camera health statistics (host reference)
+  evi_lib/evi_health_state.{h,cpp}    camera health decisions
+  evi_lib/evi_cell.h                  code shared by both kernels
 configs/config_nvdsevi.{txt,yml}      sample configuration file, in both formats
+configs/config_nvdsevihealth.{txt,yml}  the same for nvdsevihealth
 tests/                                unit, pipeline, gating and timing tests
 scripts/                              container, test media and video helpers
 skills/deepstream-evi-dev/            agent skill for working in this repo

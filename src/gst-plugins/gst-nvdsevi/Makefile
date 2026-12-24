@@ -41,9 +41,10 @@ else
 endif
 
 SRCS:= gstnvdsevi.cpp gstnvdsevigate.cpp gstnvdseviungate.cpp \
-  gstnvdsevi_link.cpp gstnvdsevi_surface.cpp nvdsevi_property_parser.cpp \
-  nvdsevi_property_yaml_parser.cpp evi_lib/evi_state.cpp
-CU_SRCS:= evi_lib/evi_core.cu
+  gstnvdsevihealth.cpp gstnvdsevi_link.cpp gstnvdsevi_surface.cpp \
+  nvdsevi_property_parser.cpp nvdsevi_property_yaml_parser.cpp \
+  evi_lib/evi_state.cpp evi_lib/evi_health_state.cpp
+CU_SRCS:= evi_lib/evi_core.cu evi_lib/evi_health_core.cu
 INCS:= $(wildcard *.h) $(wildcard evi_lib/*.h) $(wildcard ../../../includes/*.h)
 LIB:= libnvdsgst_evi.so
 

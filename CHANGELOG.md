@@ -64,8 +64,18 @@ properties, configuration keys and metadata may change between minor versions.
   areas only, so that a large and busy excluded area does not move it. With
   a small area left to analyse, an object that covers more than half of it
   can be taken for a brightness shift.
+- `nvdsevihealth`, a new optional element that reports cameras with a black,
+  white, covered or frozen picture and sources that stop delivering frames.
+  It only reports, as metadata on every frame (`NvDsEviHealthMeta`) and as
+  `nvdsevi-health` bus messages; the gate decides the same with or without it.
+  Each detector can be turned off and tuned per element and per source, in a
+  configuration file of its own (`configs/config_nvdsevihealth.{txt,yml}`).
+  It has run on synthetic pictures only, not on real cameras.
+- `make check-health`: test of the camera health decisions, without a GPU.
 
 ### Changed
+- The configuration file parser logs in the debug category `nvdsevi-config`
+  instead of `nvdsevigate`, since two elements use it.
 - `NvDsEviMeta` is version 4: `heartbeat_ms` and `event` (version 3), and
   `decide_system_time` and `brightness` (version 4) were added at the end. Code built against
   an earlier version reads the fields it knows unchanged.
