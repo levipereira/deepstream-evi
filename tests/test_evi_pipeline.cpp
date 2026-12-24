@@ -180,7 +180,7 @@ main (int argc, char **argv)
     GstElement *pipeline = gst_parse_launch ((std::string (
             "nvstreammux name=m batch-size=2 width=1280 height=720 "
             "batched-push-timeout=40000 ! nvdsevigate name=gate "
-            "source-stats=1 ! fakesink sync=0 async=0 "
+            "source-stats=1 heartbeat-min-ms=2000 ! fakesink sync=0 async=0 "
             "videotestsrc pattern=smpte100 num-buffers=600 ! "
             "video/x-raw,width=1280,height=720,framerate=30/1 ! "
             "nvvideoconvert ! video/x-raw(memory:NVMM),format=NV12 ! "
@@ -237,8 +237,14 @@ main (int argc, char **argv)
         CHECK (by_reason == frames);
         /* 600 frames at 30 per second: 599 frame periods. */
         CHECK (warmup + active + idle >= 19900 && warmup + active + idle <= 20000);
+        guint64 heartbeats = 0, hb_ms = 0;
+        gst_structure_get_uint64 (st, "frames-heartbeat", &heartbeats);
+        gst_structure_get_uint64 (st, "heartbeat-ms", &hb_ms);
+        /* Idle from 4 s on, heartbeats 2, 4 and 8 s apart instead of one
+         * after 10 s; the next interval is the base one. */
         if (pad_index == 0)
-          CHECK (idle > 10000 && skip > NUM_FRAMES / 2);
+          CHECK (idle > 10000 && skip > NUM_FRAMES / 2 && heartbeats == 3 &&
+              hb_ms == 10000);
         else
           CHECK (idle == 0 && skip == 0);
       }

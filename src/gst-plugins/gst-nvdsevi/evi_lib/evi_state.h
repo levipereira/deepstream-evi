@@ -63,6 +63,12 @@ struct StateConfig
   uint64_t hold_ms = 2000;
   /** 0 disables the heartbeat. */
   uint64_t heartbeat_ms = 10000;
+  /** Not 0: the first heartbeat after a source goes idle comes after this
+   * long, and the interval doubles on each heartbeat up to heartbeat_ms. */
+  uint64_t heartbeat_min_ms = 0;
+  /** Above heartbeat_ms, and with feedback: the interval keeps doubling up
+   * to this, as long as each heartbeat came back without objects. */
+  uint64_t heartbeat_max_ms = 0;
   uint64_t background_tau_ms = 10000;
   /** Confirmed cells required to report a change. */
   uint32_t min_cells = 3;
@@ -129,6 +135,8 @@ public:
   uint64_t now () const { return m_now; }
 
   State state () const { return m_state; }
+  /** Heartbeat interval in effect for the source, in milliseconds. */
+  uint64_t heartbeat_ms (const StateConfig & cfg) const;
   uint64_t frames_since_infer () const { return m_frames_since_infer; }
   /** Frames seen since the last reset, including the current one. */
   uint64_t sequence () const { return m_sequence; }
@@ -147,6 +155,10 @@ private:
   uint64_t m_frames_since_infer = 0;
   uint64_t m_sequence = 0;
   bool m_prev_calm = true;
+  /* Heartbeat interval of the current idle period. */
+  uint64_t m_hb_ms = 0;
+  /* A heartbeat was sent and the interval did not grow for it yet. */
+  bool m_hb_grow = false;
 
   uint32_t m_epoch = 0;
   bool m_ack_seen = false;

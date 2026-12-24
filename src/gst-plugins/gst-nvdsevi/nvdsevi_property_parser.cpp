@@ -72,6 +72,8 @@ static const SourceKey source_keys[] = {
   { "warmup-ms", NVDSEVI_SET_WARMUP_MS, FALSE },
   { "hold-ms", NVDSEVI_SET_HOLD_MS, FALSE },
   { "heartbeat-ms", NVDSEVI_SET_HEARTBEAT_MS, FALSE },
+  { "heartbeat-min-ms", NVDSEVI_SET_HEARTBEAT_MIN_MS, FALSE },
+  { "heartbeat-max-ms", NVDSEVI_SET_HEARTBEAT_MAX_MS, FALSE },
   { "background-tau-ms", NVDSEVI_SET_BACKGROUND_TAU_MS, FALSE },
   { "object-hold-ms", NVDSEVI_SET_OBJECT_HOLD_MS, FALSE },
   { "feedback-timeout-ms", NVDSEVI_SET_FEEDBACK_TIMEOUT_MS, FALSE }
@@ -139,6 +141,12 @@ parse_source_value (GstElement * element, GKeyFile * key_file,
       break;
     case NVDSEVI_SET_HEARTBEAT_MS:
       src->state.heartbeat_ms = (guint64) value;
+      break;
+    case NVDSEVI_SET_HEARTBEAT_MIN_MS:
+      src->state.heartbeat_min_ms = (guint64) value;
+      break;
+    case NVDSEVI_SET_HEARTBEAT_MAX_MS:
+      src->state.heartbeat_max_ms = (guint64) value;
       break;
     case NVDSEVI_SET_BACKGROUND_TAU_MS:
       src->state.background_tau_ms = (guint64) value;

@@ -86,6 +86,8 @@ typedef struct
   guint64 wakes_reason[GST_NVDSEVI_NUM_REASONS];
   guint state;
   guint epoch;
+  /** Heartbeat interval in effect on the last frame, in milliseconds. */
+  guint64 heartbeat_ms;
   /** Timestamp of the last frame, in milliseconds; G_MAXUINT64 if none. */
   guint64 last_ms;
 } GstNvDsEviSourceStats;

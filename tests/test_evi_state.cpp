@@ -20,6 +20,9 @@
  */
 
 #include <cstdio>
+#include <initializer_list>
+#include <vector>
+#include <algorithm>
 #include <cstring>
 #include <deque>
 
@@ -298,6 +301,108 @@ main ()
       CHECK (dd.reason != Reason::FAILSAFE);
     }
     CHECK (k.state () == State::IDLE);
+  }
+
+  /* ---- Adaptive heartbeat. ---- */
+  {
+    /* Runs a motionless scene from a fresh source, with motion on the
+     * frames in [motion_from, motion_to), and returns the time between the
+     * heartbeats of the idle period that follows `after`. Every inferred
+     * frame is reported back empty at once when `ack` is set. */
+    auto intervals = [&] (const StateConfig & c, bool ack, uint64_t until,
+        uint64_t motion_from, uint64_t motion_to, uint64_t after) {
+      SourceState h;
+      std::vector<uint64_t> out;
+      uint64_t last = 0;
+
+      for (uint64_t tt = 0; tt < until; tt += 100) {
+        const bool motion = tt >= motion_from && tt < motion_to;
+        h.prepare (c, tt);
+        Decision dd = h.update (c, motion ? &moving : &still);
+        if (dd.infer && ack)
+          h.report (h.epoch (), tt, true, 0);
+        CHECK (dd.reason != Reason::FAILSAFE);
+        if (dd.infer && tt >= after) {
+          if (dd.reason == Reason::HEARTBEAT && last != 0)
+            out.push_back (tt - last);
+          last = tt;
+        }
+      }
+      return out;
+    };
+    auto same = [] (const std::vector<uint64_t> & got,
+        std::initializer_list<uint64_t> want) {
+      if (got.size () < want.size ())
+        return false;
+      size_t i = 0;
+      for (uint64_t w : want)
+        if (got[i++] != w)
+          return false;
+      return true;
+    };
+
+    /* Defaults: every interval is heartbeat_ms. */
+    StateConfig plain;
+    CHECK (same (intervals (plain, false, 60000, 0, 0, 0),
+            { 10000, 10000, 10000, 10000 }));
+
+    /* A shortest interval: 2 s after going idle, doubling up to the base. */
+    StateConfig shorter;
+    shorter.heartbeat_min_ms = 2000;
+    CHECK (same (intervals (shorter, false, 80000, 0, 0, 0),
+            { 2000, 4000, 8000, 10000, 10000, 10000 }));
+
+    /* A longest interval needs feedback; without it nothing lengthens. */
+    StateConfig longer;
+    longer.heartbeat_max_ms = 60000;
+    CHECK (same (intervals (longer, false, 80000, 0, 0, 0),
+            { 10000, 10000, 10000, 10000 }));
+    longer.feedback = true;
+    CHECK (same (intervals (longer, true, 400000, 0, 0, 0),
+            { 10000, 20000, 40000, 60000, 60000 }));
+
+    /* Both: from the shortest to the longest. */
+    StateConfig both = longer;
+    both.heartbeat_min_ms = 2000;
+    CHECK (same (intervals (both, true, 400000, 0, 0, 0),
+            { 2000, 4000, 8000, 16000, 32000, 60000, 60000 }));
+
+    /* Motion starts the next idle period at the shortest interval again. */
+    CHECK (same (intervals (both, true, 300000, 100000, 101000, 101000),
+            { 2000, 4000, 8000, 16000 }));
+
+    /* The interval in effect is reported, within its limits. */
+    SourceState h;
+    for (uint64_t tt = 0; tt < 200000; tt += 100) {
+      h.prepare (both, tt);
+      Decision dd = h.update (both, &still);
+      if (dd.infer)
+        h.report (h.epoch (), tt, true, 0);
+      if (dd.state == State::IDLE)
+        CHECK (h.heartbeat_ms (both) >= 2000 && h.heartbeat_ms (both) <= 60000);
+    }
+    CHECK (h.heartbeat_ms (both) == 60000);
+    CHECK (h.heartbeat_ms (plain) == 10000);
+
+    /* A heartbeat that did not come back does not lengthen the next one.
+     * The fail-safe is put out of the way to see the heartbeats alone. */
+    StateConfig lost = longer;
+    lost.feedback_timeout_ms = 1000000000;
+    SourceState lag;
+    uint64_t longest = 0, last = 0, n = 0;
+    for (uint64_t tt = 0; tt < 200000; tt += 100) {
+      lag.prepare (lost, tt);
+      Decision dd = lag.update (lost, &still);
+      if (dd.reason == Reason::HEARTBEAT) {
+        if (last)
+          longest = std::max (longest, tt - last);
+        last = tt;
+        n++;
+      } else if (dd.infer) {
+        lag.report (lag.epoch (), tt, true, 0);
+      }
+    }
+    CHECK (n >= 10 && longest == 10000);
   }
 
   std::printf ("test_evi_state: %s\n", g_fail ? "FAILED" : "PASSED");

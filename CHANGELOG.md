@@ -28,6 +28,12 @@ properties, configuration keys and metadata may change between minor versions.
   message per source each `stats-interval` seconds and at the end of the
   stream, with frames by decision and by reason, time in each state and wake
   events.
+- Adaptive heartbeat, off by default. `heartbeat-min-ms` looks sooner after
+  a source goes idle (2 s, 4 s, 8 s... up to `heartbeat-ms`).
+  `heartbeat-max-ms` looks less often at a scene that stays empty: the
+  interval keeps doubling above `heartbeat-ms`, only with `nvdseviungate`
+  and only after each heartbeat came back without objects. Both are element
+  properties and `[source-N]` keys.
 - `scripts/evi_metrics.py`: serves the statistics messages as Prometheus
   metrics.
 

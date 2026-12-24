@@ -76,6 +76,8 @@ enum
   PROP_WARMUP_MS,
   PROP_HOLD_MS,
   PROP_HEARTBEAT_MS,
+  PROP_HEARTBEAT_MIN_MS,
+  PROP_HEARTBEAT_MAX_MS,
   PROP_BACKGROUND_TAU_MS,
   PROP_STATS_INTERVAL,
   PROP_STATS,
@@ -307,6 +309,21 @@ gst_nvdsevigate_class_init (GstNvDsEviGateClass * klass)
           "source. 0 disables the heartbeat", 0, G_MAXUINT,
           DEFAULT_HEARTBEAT_MS, rw_playing));
 
+  g_object_class_install_property (gobject_class, PROP_HEARTBEAT_MIN_MS,
+      g_param_spec_uint ("heartbeat-min-ms", "Shortest heartbeat interval",
+          "Not 0: the first heartbeat after a source goes idle comes after "
+          "this many milliseconds, and the interval doubles on each "
+          "heartbeat up to heartbeat-ms. 0: every interval is heartbeat-ms",
+          0, G_MAXUINT, 0, rw_playing));
+
+  g_object_class_install_property (gobject_class, PROP_HEARTBEAT_MAX_MS,
+      g_param_spec_uint ("heartbeat-max-ms", "Longest heartbeat interval",
+          "Above heartbeat-ms: the interval of an idle source keeps doubling "
+          "up to this many milliseconds, while each heartbeat comes back "
+          "without objects. An object that does not move is then found "
+          "later. Needs nvdseviungate. 0 or up to heartbeat-ms: disabled",
+          0, 600000, 0, rw_playing));
+
   g_object_class_install_property (gobject_class, PROP_BACKGROUND_TAU_MS,
       g_param_spec_uint ("background-tau-ms", "Background time constant",
           "Time constant in milliseconds of the background model. A cell "
@@ -499,6 +516,7 @@ gst_nvdsevigate_source_stats_structure (GstNvDsEviGate * self, guint pad_index,
       "frames-gated", G_TYPE_UINT64, s->frames_gated,
       "wake-events", G_TYPE_UINT64, s->wake_events,
       "state", G_TYPE_UINT, s->state,
+      "heartbeat-ms", G_TYPE_UINT64, s->heartbeat_ms,
       "epoch", G_TYPE_UINT, s->epoch, NULL);
 
   for (guint i = 0; i < GST_NVDSEVI_NUM_REASONS; i++) {
@@ -593,6 +611,12 @@ gst_nvdsevigate_set_property (GObject * object, guint prop_id,
     case PROP_HOLD_MS:
       self->state_config.hold_ms = g_value_get_uint (value);
       break;
+    case PROP_HEARTBEAT_MIN_MS:
+      self->state_config.heartbeat_min_ms = g_value_get_uint (value);
+      break;
+    case PROP_HEARTBEAT_MAX_MS:
+      self->state_config.heartbeat_max_ms = g_value_get_uint (value);
+      break;
     case PROP_HEARTBEAT_MS:
       self->state_config.heartbeat_ms = g_value_get_uint (value);
       break;
@@ -680,6 +704,12 @@ gst_nvdsevigate_get_property (GObject * object, guint prop_id,
       break;
     case PROP_HOLD_MS:
       g_value_set_uint (value, (guint) self->state_config.hold_ms);
+      break;
+    case PROP_HEARTBEAT_MIN_MS:
+      g_value_set_uint (value, (guint) self->state_config.heartbeat_min_ms);
+      break;
+    case PROP_HEARTBEAT_MAX_MS:
+      g_value_set_uint (value, (guint) self->state_config.heartbeat_max_ms);
       break;
     case PROP_HEARTBEAT_MS:
       g_value_set_uint (value, (guint) self->state_config.heartbeat_ms);
@@ -923,6 +953,10 @@ gst_nvdsevigate_source_config (GstNvDsEviGate * self, guint source,
     cfg->hold_ms = src.state.hold_ms;
   if (src.set & NVDSEVI_SET_HEARTBEAT_MS)
     cfg->heartbeat_ms = src.state.heartbeat_ms;
+  if (src.set & NVDSEVI_SET_HEARTBEAT_MIN_MS)
+    cfg->heartbeat_min_ms = src.state.heartbeat_min_ms;
+  if (src.set & NVDSEVI_SET_HEARTBEAT_MAX_MS)
+    cfg->heartbeat_max_ms = src.state.heartbeat_max_ms;
   if (src.set & NVDSEVI_SET_BACKGROUND_TAU_MS)
     cfg->background_tau_ms = src.state.background_tau_ms;
   if (src.set & NVDSEVI_SET_OBJECT_HOLD_MS)
@@ -1460,6 +1494,7 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
         ps.state_ms[(guint) d.state] += t_ms - ps.last_ms;
       ps.last_ms = t_ms;
       ps.state = (guint) d.state;
+      ps.heartbeat_ms = index == INDEX_DISABLED ? 0 : state.heartbeat_ms (cfg);
       ps.epoch = state.epoch ();
     }
     if (d.reason == evi::Reason::FAILSAFE) {

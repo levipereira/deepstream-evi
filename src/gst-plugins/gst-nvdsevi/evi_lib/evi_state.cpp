@@ -97,6 +97,28 @@ SourceState::prepare (const StateConfig & cfg, uint64_t t_ms)
   return p;
 }
 
+/* Longest heartbeat interval the settings allow. Lengthening needs the
+ * inference results: without them an empty heartbeat cannot be told from
+ * one that never came back. */
+static uint64_t
+heartbeat_ceiling (const StateConfig & cfg)
+{
+  return (cfg.feedback && cfg.heartbeat_max_ms > cfg.heartbeat_ms) ?
+      cfg.heartbeat_max_ms : cfg.heartbeat_ms;
+}
+
+uint64_t
+SourceState::heartbeat_ms (const StateConfig & cfg) const
+{
+  const uint64_t ceiling = heartbeat_ceiling (cfg);
+
+  /* Not adaptive, or disabled: the configured interval. */
+  if (cfg.heartbeat_ms == 0 ||
+      (cfg.heartbeat_min_ms == 0 && ceiling == cfg.heartbeat_ms))
+    return cfg.heartbeat_ms;
+  return std::max<uint64_t> (std::min (m_hb_ms, ceiling), 1);
+}
+
 bool
 SourceState::sleep_allowed (const StateConfig & cfg) const
 {
@@ -166,10 +188,24 @@ SourceState::update (const StateConfig & cfg, const FrameResult * r)
     d.infer = true;
     d.reason = Reason::HOLD;
   } else {
-    m_state = State::IDLE;
-    if (cfg.heartbeat_ms > 0 && m_now - m_last_infer >= cfg.heartbeat_ms) {
+    if (m_state != State::IDLE) {
+      /* A new idle period starts with the shortest interval. */
+      m_state = State::IDLE;
+      m_hb_ms = cfg.heartbeat_min_ms > 0 ?
+          std::min (cfg.heartbeat_min_ms, cfg.heartbeat_ms) : cfg.heartbeat_ms;
+      m_hb_grow = false;
+    }
+    /* The interval grows after a heartbeat, but with feedback only once
+     * that heartbeat came back (without objects, or the source would have
+     * woken up): an interval never grows on results not seen. */
+    if (m_hb_grow && (!cfg.feedback || !m_unacked)) {
+      m_hb_ms = std::min (heartbeat_ms (cfg) * 2, heartbeat_ceiling (cfg));
+      m_hb_grow = false;
+    }
+    if (cfg.heartbeat_ms > 0 && m_now - m_last_infer >= heartbeat_ms (cfg)) {
       d.infer = true;
       d.reason = Reason::HEARTBEAT;
+      m_hb_grow = true;
     } else {
       d.infer = false;
       d.reason = Reason::NO_CHANGE;

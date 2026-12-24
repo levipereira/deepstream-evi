@@ -205,6 +205,12 @@ Safety rules:
   (lights, IR cut, camera moved) is inferred and restarts the warm-up.
 - While idle, one frame every `heartbeat-ms` is inferred. It catches what
   change detection cannot: an object that is present but produced no change.
+  The interval can adapt, both ways and both off by default:
+  `heartbeat-min-ms` starts each idle period with a shorter interval that
+  doubles up to `heartbeat-ms`, which only costs GPU; `heartbeat-max-ms`
+  lets the interval keep doubling above `heartbeat-ms` while every heartbeat
+  comes back without objects, which saves GPU on a scene that stays empty
+  and delays finding a motionless object by up to that long.
 
 The second and third conditions for staying active, and the feedback timeout,
 need `nvdseviungate`. Without it the decision uses change only.
@@ -327,6 +333,8 @@ forever; restrict presence with `operate-on-class-ids`.
 | `hold-ms` | Time a source keeps being inferred after its last change ¹ | Milliseconds | 2000 |
 | `object-hold-ms` | Time a source keeps being inferred after the last frame with objects ¹ ² | Milliseconds | 3000 |
 | `heartbeat-ms` | Interval between safety inferences while idle; 0 disables ¹ | Milliseconds | 10000 |
+| `heartbeat-min-ms` | Not 0: the first heartbeat after a source goes idle comes after this long, and the interval doubles on each heartbeat up to `heartbeat-ms`. Costs GPU, never detections ¹ | Milliseconds | 0 |
+| `heartbeat-max-ms` | Above `heartbeat-ms`: the interval of an idle source keeps doubling up to this, while each heartbeat comes back without objects. **An object that does not move is then found later**; 0 disables, maximum 600000 ¹ ² | Milliseconds | 0 |
 | `feedback-timeout-ms` | Time without inference results after which a source is inferred on every frame ¹ ² | Milliseconds | 5000 |
 | `background-tau-ms` | Time constant of the background model. A cell that stays strongly changed for 4 times this long is absorbed into it ¹ | Milliseconds | 10000 |
 | `stats-interval` | Seconds between `nvdsevi-stats` bus messages; 0 disables | Seconds | 0 |
@@ -360,6 +368,7 @@ by camera. All counters are since the element started:
 | `warmup-ms`, `active-ms`, `idle-ms` | Stream time in each state, from the timestamps of the frames |
 | `wake-events`, `wakes-motion`, `wakes-object`, `wakes-global-change`, `wakes-failsafe` | Times the source left the idle state, in total and by reason |
 | `state`, `epoch` | State on the last frame (0 warm-up, 1 active, 2 idle) and life of the source |
+| `heartbeat-ms` | Heartbeat interval in effect on the last frame |
 
 At most 64 of these messages are posted per buffer; with more sources the
 rest follows on the next buffers.
@@ -432,7 +441,7 @@ enable=0
 | `enable` | `0` turns the gate off for the source: every frame is marked for inference with reason `DISABLED` and is not analysed |
 | `exclude-<label>` | Area to ignore, as a polygon `x;y;x;y;...` of three points or more. Several keys can be given. See [Excluded areas](#excluded-areas) |
 | `exclusion-as-exit` | `1`: an object entirely inside the excluded areas is treated as gone; see [Excluded areas and objects](#excluded-areas-and-objects) |
-| `threshold`, `noise-factor`, `min-cells`, `global-change-ratio`, `warmup-ms`, `hold-ms`, `object-hold-ms`, `heartbeat-ms`, `feedback-timeout-ms`, `background-tau-ms` | Same meaning and range as the property of the same name |
+| `threshold`, `noise-factor`, `min-cells`, `global-change-ratio`, `warmup-ms`, `hold-ms`, `object-hold-ms`, `heartbeat-ms`, `heartbeat-min-ms`, `heartbeat-max-ms`, `feedback-timeout-ms`, `background-tau-ms` | Same meaning and range as the property of the same name |
 
 An unknown group or key, a value out of range or an unreadable file stops the
 element from starting, with the reason in the error message.
