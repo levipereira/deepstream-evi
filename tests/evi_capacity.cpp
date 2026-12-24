@@ -74,6 +74,8 @@ struct Stats
   gint64 window_start_ms = 0;   /* wall clock, for the GPU samples */
   gint64 window_end_ms = 0;
   guint64 batches = 0;
+  guint64 first_batch_pts = GST_CLOCK_TIME_NONE;
+  guint64 last_batch_pts = GST_CLOCK_TIME_NONE;
   std::map<guint, Source> sources;
 };
 
@@ -94,6 +96,9 @@ probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
   if (now - stats->start_us < stats->skip_us)
     return GST_PAD_PROBE_OK;
   stats->batches++;
+  if (!GST_CLOCK_TIME_IS_VALID (stats->first_batch_pts))
+    stats->first_batch_pts = GST_BUFFER_PTS (GST_PAD_PROBE_INFO_BUFFER (info));
+  stats->last_batch_pts = GST_BUFFER_PTS (GST_PAD_PROBE_INFO_BUFFER (info));
   stats->window_end_ms = g_get_real_time () / 1000;
   if (!stats->window_start_ms)
     stats->window_start_ms = stats->window_end_ms;
@@ -165,8 +170,9 @@ main (int argc, char **argv)
   if (mode != "reference")
     desc += "nvdsevigate name=evigate mode=" +
         std::string (mode == "gate" ? "1 " : "0 ") + gate_props + " ! ";
-  desc += "nvinfer name=pgie config-file-path=" + infer_config +
-      " batch-size=" + std::to_string (n) + " ! ";
+  /* The batch size is the one of the configuration file: it names the
+   * engine file, and an engine built for more frames serves fewer. */
+  desc += "nvinfer name=pgie config-file-path=" + infer_config + " ! ";
   if (mode != "reference")
     desc += "nvdseviungate name=eviungate " + ungate_props + " ! ";
   if (tracker_config != "none")
@@ -174,12 +180,15 @@ main (int argc, char **argv)
         "ll-lib-file=/opt/nvidia/deepstream/deepstream/lib/"
         "libnvds_nvmultiobjecttracker.so ll-config-file=" + tracker_config +
         " ! ";
-  desc += std::string ("fakesink name=sink async=0 qos=0 sync=") +
-      (sync ? "1" : "0");
+  /* Real time is paced per source, on the timestamps of the frames, before
+   * the stream muxer: the legacy muxer stamps the batches from the frame
+   * rate in the caps, which for some files is not the rate of the frames, so
+   * a sink waiting for the clock would play them at another speed. */
+  desc += "fakesink name=sink async=0 qos=0 sync=0";
   for (int i = 0; i < n; i++)
     desc += std::string (" uridecodebin uri=file://") + argv[9 + i % videos] +
         " ! identity eos-after=" + std::to_string (max_frames + 1) +
-        " ! m.sink_" + std::to_string (i);
+        (sync ? " sync=true" : "") + " ! m.sink_" + std::to_string (i);
 
   GError *error = NULL;
   GstElement *pipeline = gst_parse_launch (desc.c_str (), &error);
@@ -258,6 +267,10 @@ main (int argc, char **argv)
     return 1;
   }
   const double span_s = (last_us - first_us) / 1e6;
+  std::printf ("  batches %" G_GUINT64_FORMAT ", %.2f frames per batch, batch "
+      "timestamps span %.1f s\n", stats.batches,
+      (double) frames / stats.batches,
+      (stats.last_batch_pts - stats.first_batch_pts) / (double) GST_SECOND);
   std::printf ("RESULT mode=%s sources=%d sync=%d ok=%d measured_s=%.1f "
       "frames=%" G_GUINT64_FORMAT " inferred=%" G_GUINT64_FORMAT
       " inferred_pct=%.1f total_fps=%.1f min_source_fps=%.2f "
