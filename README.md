@@ -457,7 +457,10 @@ rest follows on the next buffers.
 `evi_infer_latency_milliseconds_avg{source_id}`,
 `evi_brightness{source_id}` and others). It is a module with no
 dependencies that an application imports and feeds with the bus messages; its
-docstring has the three lines needed. The metrics endpoint of DeepStream
+docstring has the three lines needed. Run as a script it takes a pipeline
+description and serves its metrics; that needs the GStreamer Python bindings
+(`python3-gi`, `gir1.2-gstreamer-1.0`), which the DeepStream images do not
+include. The metrics endpoint of DeepStream
 itself (`/api/v1/metrics` of `nvmultiurisrcbin`) has a fixed set of metrics
 and cannot carry these.
 
