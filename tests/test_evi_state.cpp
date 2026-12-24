@@ -44,6 +44,72 @@ result (uint32_t changed, uint32_t raw)
   return r;
 }
 
+/* Hash of every decision over a scripted run that visits every state: noise
+ * below the thresholds, motion, global changes, frames without a result,
+ * objects that come and go, late, lost and not inferred reports, and time
+ * jumps. The run depends on the decisions only through the reports. */
+static uint64_t
+decision_hash (const StateConfig & cfg)
+{
+  struct Pending
+  {
+    uint64_t due, t_ms;
+    uint32_t epoch, objects;
+    bool inferred;
+  };
+  SourceState s;
+  std::deque<Pending> pending;
+  uint64_t hash = 1469598103934665603ull, t = 5000;
+  uint32_t rng = 12345, objects = 0;
+  auto next = [&rng] (uint32_t n) {
+    rng = rng * 1664525u + 1013904223u;
+    return (rng >> 8) % n;
+  };
+  auto mix = [&hash] (uint64_t v) {
+    hash = (hash ^ v) * 1099511628211ull;
+  };
+
+  for (int segment = 0; segment < 120; segment++) {
+    /* Quiet scenes are the longest; objects appear in half the segments. */
+    const uint32_t kind = next (8), frames = 40 + next (600);
+    if (next (2))
+      objects = next (4);
+    if (next (20) == 0)
+      t += 20000;
+    for (uint32_t i = 0; i < frames; i++) {
+      t += 30 + next (8);
+      while (!pending.empty () && pending.front ().due <= t) {
+        const Pending & p = pending.front ();
+        s.report (p.epoch, p.t_ms, p.inferred, p.objects);
+        pending.pop_front ();
+      }
+      FrameResult r = result (0, 0);
+      if (kind == 0)
+        r = result (next (60), 60 + next (40));
+      else if (kind == 1)
+        r = result (next (cfg.min_cells), next (6));
+      else if (kind == 2 && i == 20)
+        r = result (3000, 6000);
+      const bool failed = kind == 3 && next (10) == 0;
+
+      const Prepare p = s.prepare (cfg, t);
+      const Decision d = s.update (cfg, failed ? nullptr : &r);
+      mix (p.alpha_q16);
+      mix (p.reset * 2 + p.learn_all);
+      mix ((uint64_t) d.reason * 64 + (uint64_t) d.state * 4 + d.infer * 2 +
+          d.wake);
+      mix (s.frames_since_infer ());
+      mix (s.heartbeat_ms (cfg));
+      mix (s.epoch ());
+      /* Reports are lost altogether in some segments. */
+      if (d.infer && kind != 4)
+        pending.push_back ({ t + 100, t, s.epoch (),
+              next (12) ? objects : 0, next (15) != 0 });
+    }
+  }
+  return hash;
+}
+
 int
 main ()
 {
@@ -403,6 +469,18 @@ main ()
       }
     }
     CHECK (n >= 10 && longest == 10000);
+  }
+
+  /* ---- Decisions pinned: a change of behaviour must be on purpose. ---- */
+  {
+    StateConfig plain, fb, adaptive;
+    fb.feedback = true;
+    adaptive = fb;
+    adaptive.heartbeat_min_ms = 2000;
+    adaptive.heartbeat_max_ms = 60000;
+    CHECK (decision_hash (plain) == 0x030cae57f57ef63aull);
+    CHECK (decision_hash (fb) == 0xb3a62c45473142b0ull);
+    CHECK (decision_hash (adaptive) == 0x43be578d03da4578ull);
   }
 
   std::printf ("test_evi_state: %s\n", g_fail ? "FAILED" : "PASSED");
