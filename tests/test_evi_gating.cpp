@@ -250,6 +250,9 @@ run (const std::string & desc, bool has_ungate, Result * r)
     g_error_free (e);
     g_free (dbg);
   }
+  if (!msg)
+    std::printf ("no end of stream within 900 s; pipeline: %s\n",
+        desc.c_str ());
   if (msg)
     gst_message_unref (msg);
 
