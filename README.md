@@ -364,6 +364,14 @@ by camera. All counters are since the element started:
 At most 64 of these messages are posted per buffer; with more sources the
 rest follows on the next buffers.
 
+`scripts/evi_metrics.py` turns both messages into Prometheus metrics
+(`evi_frames_total{source_id,reason}`, `evi_state_seconds_total{source_id,state}`,
+`evi_wake_events_total{source_id,reason}` and others). It is a module with no
+dependencies that an application imports and feeds with the bus messages; its
+docstring has the three lines needed. The metrics endpoint of DeepStream
+itself (`/api/v1/metrics` of `nvmultiurisrcbin`) has a fixed set of metrics
+and cannot carry these.
+
 ### nvdseviungate
 
 | Property | Meaning | Type and range | Default |

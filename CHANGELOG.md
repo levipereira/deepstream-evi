@@ -28,6 +28,8 @@ properties, configuration keys and metadata may change between minor versions.
   message per source each `stats-interval` seconds and at the end of the
   stream, with frames by decision and by reason, time in each state and wake
   events.
+- `scripts/evi_metrics.py`: serves the statistics messages as Prometheus
+  metrics.
 
 ### Fixed
 - With a `tee` before `nvdsevigate`, hiding frames rearranged a batch that
