@@ -39,6 +39,7 @@
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
 #include "nvds_evi_meta.h"
+#include "gst-nvdsevimessage.h"
 
 static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { std::printf ("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
@@ -200,6 +201,12 @@ struct Result
   Counters c;
   Other other;
   guint64 gate_batches_shared = 0;
+  /* From the nvdsevi-activity and nvdsevi-source-stats messages. */
+  guint activity_starts[MAX_SOURCES] = { 0 };
+  guint activity_ends[MAX_SOURCES] = { 0 };
+  guint ends_with_objects = 0;
+  guint64 periods_empty[MAX_SOURCES] = { 0 };
+  guint64 infer_empty[MAX_SOURCES] = { 0 };
   guint64 gate_frames_gated = 0;
   guint64 gate_batches_compacted = 0;
   gboolean gate_linked = FALSE;
@@ -239,8 +246,31 @@ run (const std::string & desc, bool has_ungate, Result * r)
   gst_element_set_state (pipeline, GST_STATE_PLAYING);
   GstBus *bus = gst_element_get_bus (pipeline);
   /* The first run builds the TensorRT engine, which takes minutes. */
-  GstMessage *msg = gst_bus_timed_pop_filtered (bus, 900 * GST_SECOND,
-      (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+  GstMessage *msg;
+  while ((msg = gst_bus_timed_pop_filtered (bus, 900 * GST_SECOND,
+              (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR |
+                  GST_MESSAGE_ELEMENT))) != NULL &&
+      GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ELEMENT) {
+    const GstStructure *st = gst_message_get_structure (msg);
+    guint source = MAX_SOURCES;
+    gboolean active = FALSE, with_objects = FALSE;
+
+    if (gst_nvdsevi_message_parse_activity (msg, &source, &active) &&
+        source < MAX_SOURCES) {
+      (active ? r->activity_starts : r->activity_ends)[source]++;
+      if (!active && gst_structure_get_boolean (st, "with-objects",
+              &with_objects) && with_objects)
+        r->ends_with_objects++;
+    } else if (st && gst_structure_has_name (st, "nvdsevi-source-stats") &&
+        gst_structure_get_uint (st, "pad-index", &source) &&
+        source < MAX_SOURCES) {
+      gst_structure_get_uint64 (st, "active-periods-empty",
+          &r->periods_empty[source]);
+      gst_structure_get_uint64 (st, "frames-infer-empty",
+          &r->infer_empty[source]);
+    }
+    gst_message_unref (msg);
+  }
   r->eos = msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS;
   if (msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR) {
     GError *e = NULL;
@@ -356,7 +386,8 @@ main (int argc, char **argv)
    *    two idle sources around them so that batches lose 0 to 3 frames. */
   {
     Result r;
-    run (mux + "nvdsevigate name=gate mode=1 ! " + infer +
+    run (mux + "nvdsevigate name=gate mode=1 source-stats=1 "
+        "activity-events=1 ! " + infer +
         "! nvdseviungate name=ungate ! fakesink name=sink sync=0 async=0 " +
         still_pattern + "m.sink_0 " + traffic + "m.sink_1 " +
         still_pattern + "m.sink_2 " + still_pattern + "m.sink_3 ", true, &r);
@@ -378,6 +409,15 @@ main (int argc, char **argv)
     CHECK (r.ungate_restored == r.gate_frames_gated);
     CHECK (r.gate_batches_compacted > 600);
     CHECK (r.c.marked_empty == 0);
+    /* Activity: every source starts active; the idle ones stop once, with
+     * no object seen, and that period counts as empty with its inferred
+     * frames. The busy one never stops. */
+    for (guint s : { 0u, 2u, 3u }) {
+      CHECK (r.activity_starts[s] == 1 && r.activity_ends[s] == 1);
+      CHECK (r.periods_empty[s] == 1 && r.infer_empty[s] > 100);
+    }
+    CHECK (r.activity_starts[1] == 1 && r.activity_ends[1] == 0);
+    CHECK (r.periods_empty[1] == 0 && r.ends_with_objects == 0);
   }
 
   /* 2. Parked vehicles: a motionless picture with detectable objects. */
