@@ -159,6 +159,21 @@ class EviMetrics:
                ((labels + (("reason", r),), value)
                 for r in WAKE_REASONS
                 for labels, _f, value in per_source("wakes-" + r)))
+        family("evi_active_periods_total", "counter",
+               "Periods of activity of the source that ended",
+               ((labels, v) for labels, _f, v in per_source("active-periods")))
+        family("evi_active_periods_empty_total", "counter",
+               "Periods of activity that ended with no object detected",
+               ((labels, v)
+                for labels, _f, v in per_source("active-periods-empty")))
+        family("evi_frames_infer_empty_total", "counter",
+               "Frames inferred in periods that ended with no object",
+               ((labels, v)
+                for labels, _f, v in per_source("frames-infer-empty")))
+        family("evi_heartbeat_seconds", "gauge",
+               "Heartbeat interval in effect for the source",
+               ((labels, v / 1000.0)
+                for labels, _f, v in per_source("heartbeat-ms")))
         family("evi_state", "gauge",
                "State of the source: 0 warm-up, 1 active, 2 idle",
                ((labels, v) for labels, _f, v in per_source("state")))

@@ -1,0 +1,97 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Levi Pereira. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+/**
+ * @file gst-nvdsevimessage.h
+ * @brief Element messages posted on the bus by the Adaptive EVI elements.
+ *
+ * "nvdsevi-activity" is posted by nvdsevigate, with activity-events set, when
+ * a source starts or stops being active (a source is active while it is not
+ * idle). Fields of the message structure:
+ *
+ *   unique-id, source-id, pad-index (uint)  the element and the source
+ *   active (boolean)        TRUE at the start of the activity, FALSE at its end
+ *   reason (string)         why the source is active, at the start: "motion",
+ *                           "object", "global-change", "failsafe", "warmup"
+ *   frame-num (int)         frame number of the source
+ *   timestamp-ms (uint64)   stream time of the frame used by the gate
+ *   ntp-timestamp (uint64)  NTP time of the frame, when the stream muxer has it
+ *   At the end only:
+ *   duration-ms (uint64)      stream time the source was active
+ *   frames-inferred (uint64)  frames marked for inference in that time
+ *   with-objects (boolean)    an object was detected in that time (needs
+ *                             nvdseviungate; FALSE without it)
+ */
+
+#ifndef __GST_NVDSEVIMESSAGE_H__
+#define __GST_NVDSEVIMESSAGE_H__
+
+#include <gst/gst.h>
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+#define GST_NVDSEVI_MESSAGE_ACTIVITY "nvdsevi-activity"
+
+/**
+ * Determines whether a message is an Adaptive EVI activity message.
+ *
+ * @param[in] message   A pointer to the message to be checked.
+ *
+ * @return  A boolean; true if the message is an activity message.
+ */
+static inline gboolean
+gst_nvdsevi_message_is_activity (GstMessage * message)
+{
+  const GstStructure *s;
+
+  if (message == NULL || GST_MESSAGE_TYPE (message) != GST_MESSAGE_ELEMENT)
+    return FALSE;
+  s = gst_message_get_structure (message);
+  return s != NULL && gst_structure_has_name (s, GST_NVDSEVI_MESSAGE_ACTIVITY);
+}
+
+/**
+ * Parses the source and the direction of an activity message. The other
+ * fields are read from the message structure.
+ *
+ * @param[in] message     A pointer to the activity message.
+ * @param[out] source_id  A pointer to the source ID of the stream.
+ * @param[out] active     A pointer to a boolean; true at the start of the
+ *                        activity, false at its end.
+ *
+ * @return  A boolean; true if the message was parsed successfully.
+ */
+static inline gboolean
+gst_nvdsevi_message_parse_activity (GstMessage * message, guint * source_id,
+    gboolean * active)
+{
+  const GstStructure *s;
+
+  if (!gst_nvdsevi_message_is_activity (message))
+    return FALSE;
+  s = gst_message_get_structure (message);
+  return gst_structure_get_uint (s, "source-id", source_id) &&
+      gst_structure_get_boolean (s, "active", active);
+}
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* __GST_NVDSEVIMESSAGE_H__ */

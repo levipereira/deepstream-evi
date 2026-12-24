@@ -33,6 +33,7 @@
 #include "gstnvdsmeta.h"
 #include "gst-nvevent.h"
 #include "nvds_evi_meta.h"
+#include "gst-nvdsevimessage.h"
 
 #define NUM_FRAMES 600
 
@@ -180,7 +181,8 @@ main (int argc, char **argv)
     GstElement *pipeline = gst_parse_launch ((std::string (
             "nvstreammux name=m batch-size=2 width=1280 height=720 "
             "batched-push-timeout=40000 ! nvdsevigate name=gate "
-            "source-stats=1 heartbeat-min-ms=2000 ! fakesink sync=0 async=0 "
+            "source-stats=1 activity-events=1 heartbeat-min-ms=2000 ! "
+            "fakesink sync=0 async=0 "
             "videotestsrc pattern=smpte100 num-buffers=600 ! "
             "video/x-raw,width=1280,height=720,framerate=30/1 ! "
             "nvvideoconvert ! video/x-raw(memory:NVMM),format=NV12 ! "
@@ -189,7 +191,7 @@ main (int argc, char **argv)
             "nvvideoconvert ! video/x-raw(memory:NVMM),format=NV12 ! "
             "m.sink_1 ")).c_str (), NULL);
     GstBus *bus = gst_element_get_bus (pipeline);
-    guint seen = 0;
+    guint seen = 0, starts[2] = { 0, 0 }, ends[2] = { 0, 0 };
     bool eos = false;
 
     gst_element_set_state (pipeline, GST_STATE_PLAYING);
@@ -205,6 +207,33 @@ main (int argc, char **argv)
         break;
       }
       const GstStructure *st = gst_message_get_structure (msg);
+      guint activity_source = 99;
+      gboolean activity_on = FALSE;
+      if (gst_nvdsevi_message_parse_activity (msg, &activity_source,
+              &activity_on)) {
+        guint64 duration = 0, inferred = 0;
+        gboolean with_objects = TRUE;
+        const gchar *reason = gst_structure_get_string (st, "reason");
+
+        CHECK (activity_source < 2);
+        if (activity_source < 2)
+          (activity_on ? starts : ends)[activity_source]++;
+        if (activity_on) {
+          /* A new source starts active, warming up. */
+          CHECK (reason && !g_strcmp0 (reason, "warmup"));
+        } else {
+          CHECK (gst_structure_get_uint64 (st, "duration-ms", &duration));
+          CHECK (gst_structure_get_uint64 (st, "frames-inferred", &inferred));
+          CHECK (gst_structure_get_boolean (st, "with-objects", &with_objects));
+          std::printf ("activity end: source %u after %" G_GUINT64_FORMAT
+              " ms, %" G_GUINT64_FORMAT " frames inferred\n", activity_source,
+              duration, inferred);
+          /* 2 s of warm-up and 2 s of hold at 30 frames per second. */
+          CHECK (activity_source == 0 && !with_objects);
+          CHECK (duration >= 3900 && duration <= 4100);
+          CHECK (inferred >= 118 && inferred <= 123);
+        }
+      }
       if (gst_structure_has_name (st, "nvdsevi-source-stats")) {
         static const char *reasons[] = { "frames-warmup", "frames-motion",
           "frames-hold", "frames-heartbeat", "frames-global-change",
@@ -242,6 +271,11 @@ main (int argc, char **argv)
         gst_structure_get_uint64 (st, "heartbeat-ms", &hb_ms);
         /* Idle from 4 s on, heartbeats 2, 4 and 8 s apart instead of one
          * after 10 s; the next interval is the base one. */
+        guint64 periods = 9, empty = 9;
+        gst_structure_get_uint64 (st, "active-periods", &periods);
+        gst_structure_get_uint64 (st, "active-periods-empty", &empty);
+        /* Without nvdseviungate no period is known to be empty. */
+        CHECK (periods == (pad_index == 0 ? 1u : 0u) && empty == 0);
         if (pad_index == 0)
           CHECK (idle > 10000 && skip > NUM_FRAMES / 2 && heartbeats == 3 &&
               hb_ms == 10000);
@@ -251,6 +285,8 @@ main (int argc, char **argv)
       gst_message_unref (msg);
     }
     CHECK (seen == 3);
+    /* The static source was active once; the moving one never stopped. */
+    CHECK (starts[0] == 1 && ends[0] == 1 && starts[1] == 1 && ends[1] == 0);
     gst_element_set_state (pipeline, GST_STATE_NULL);
     gst_object_unref (bus);
     gst_object_unref (pipeline);

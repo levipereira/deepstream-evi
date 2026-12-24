@@ -34,8 +34,19 @@ properties, configuration keys and metadata may change between minor versions.
   interval keeps doubling above `heartbeat-ms`, only with `nvdseviungate`
   and only after each heartbeat came back without objects. Both are element
   properties and `[source-N]` keys.
+- Activity events, off by default: with `activity-events` (element property
+  and `[source-N]` key) the gate posts an `nvdsevi-activity` bus message when
+  a source stops being idle and when it goes idle again, with the reason,
+  the duration, the frames inferred and whether an object was detected.
+  `includes/gst-nvdsevimessage.h` has the helpers to read it.
+- `nvdsevi-source-stats` counts the periods of activity, those that ended
+  with no object detected and the frames inferred in them.
 - `scripts/evi_metrics.py`: serves the statistics messages as Prometheus
   metrics.
+
+### Changed
+- `NvDsEviMeta` is version 3: `heartbeat_ms` and `event` were added at the
+  end. Code built against version 2 reads the fields it knows unchanged.
 
 ### Fixed
 - With a `tee` before `nvdsevigate`, hiding frames rearranged a batch that

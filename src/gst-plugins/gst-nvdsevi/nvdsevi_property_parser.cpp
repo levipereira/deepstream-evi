@@ -37,6 +37,7 @@ GST_DEBUG_CATEGORY_EXTERN (gst_nvdsevigate_debug);
 #define CONFIG_KEY_CONFIG_HEIGHT "config-height"
 #define CONFIG_KEY_ENABLE "enable"
 #define CONFIG_KEY_EXCLUSION_AS_EXIT "exclusion-as-exit"
+#define CONFIG_KEY_ACTIVITY_EVENTS "activity-events"
 #define CONFIG_KEY_EXCLUDE "exclude-"
 
 /* Set on the element while a file is parsed with the pipeline running. */
@@ -313,7 +314,8 @@ parse_source_group (GstElement * element, GKeyFile * key_file,
     gboolean known = FALSE;
 
     if (!g_strcmp0 (*key, CONFIG_KEY_ENABLE) ||
-        !g_strcmp0 (*key, CONFIG_KEY_EXCLUSION_AS_EXIT)) {
+        !g_strcmp0 (*key, CONFIG_KEY_EXCLUSION_AS_EXIT) ||
+        !g_strcmp0 (*key, CONFIG_KEY_ACTIVITY_EVENTS)) {
       gboolean value = g_key_file_get_boolean (key_file, group, *key, &error);
       if (error) {
         /* Accept 0 and 1 as in the DeepStream configuration files. */
@@ -328,6 +330,9 @@ parse_source_group (GstElement * element, GKeyFile * key_file,
       }
       if (!g_strcmp0 (*key, CONFIG_KEY_ENABLE)) {
         src.enable = value;
+      } else if (!g_strcmp0 (*key, CONFIG_KEY_ACTIVITY_EVENTS)) {
+        src.activity_events = value;
+        src.set |= NVDSEVI_SET_ACTIVITY_EVENTS;
       } else {
         src.exclusion_as_exit = value;
         src.set |= NVDSEVI_SET_EXCLUSION_AS_EXIT;

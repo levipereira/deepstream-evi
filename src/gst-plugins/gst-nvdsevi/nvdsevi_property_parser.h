@@ -40,7 +40,8 @@ enum
   NVDSEVI_SET_FEEDBACK_TIMEOUT_MS = 1 << 9,
   NVDSEVI_SET_EXCLUSION_AS_EXIT = 1 << 10,
   NVDSEVI_SET_HEARTBEAT_MIN_MS = 1 << 11,
-  NVDSEVI_SET_HEARTBEAT_MAX_MS = 1 << 12
+  NVDSEVI_SET_HEARTBEAT_MAX_MS = 1 << 12,
+  NVDSEVI_SET_ACTIVITY_EVENTS = 1 << 13
 };
 
 typedef std::vector<std::pair<gdouble, gdouble>> GstNvDsEviPolygon;
@@ -53,6 +54,7 @@ struct GstNvDsEviSourceConfig
   guint threshold = 0;
   guint noise_factor = 0;
   gboolean exclusion_as_exit = FALSE;
+  gboolean activity_events = FALSE;
   evi::StateConfig state;
   /** Areas to ignore (clock, camera name, a street in the background), in
    * config-width x config-height coordinates. */

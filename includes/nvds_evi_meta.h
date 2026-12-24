@@ -46,7 +46,7 @@ extern "C"
     (nvds_get_user_meta_type ((gchar *) "NVDSEVI.FRAME.META"))
 
 /** Version of the NvDsEviMeta layout. */
-#define NVDS_EVI_META_VERSION 2
+#define NVDS_EVI_META_VERSION 3
 
 /** State of a source in the Adaptive EVI gate. */
 typedef enum
@@ -81,6 +81,17 @@ typedef enum
   /** Objects are detected in the source. Requires nvdseviungate. */
   NVDS_EVI_REASON_OBJECT = 8
 } NvDsEviReason;
+
+/** Start or end of a period of activity of a source, on the frame where it
+ * happens. A source is active while it is not idle. */
+typedef enum
+{
+  NVDS_EVI_EVENT_NONE = 0,
+  /** The source left the idle state, or is new, on this frame. */
+  NVDS_EVI_EVENT_ACTIVITY_START = 1,
+  /** The source went idle on this frame. */
+  NVDS_EVI_EVENT_ACTIVITY_END = 2
+} NvDsEviEvent;
 
 /** Holds the Adaptive EVI gate decision for one frame. */
 typedef struct
@@ -121,6 +132,10 @@ typedef struct
   guint epoch;
   /** TRUE if the gate hid the frame from the inference element. */
   gboolean gated;
+  /** Heartbeat interval in effect for the source, in milliseconds. */
+  guint heartbeat_ms;
+  /** Start or end of a period of activity on this frame. */
+  NvDsEviEvent event;
 } NvDsEviMeta;
 
 /**

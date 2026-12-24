@@ -90,6 +90,17 @@ typedef struct
   guint64 heartbeat_ms;
   /** Timestamp of the last frame, in milliseconds; G_MAXUINT64 if none. */
   guint64 last_ms;
+  /** Periods of activity that ended, and those that ended with no object
+   * detected (counted only with nvdseviungate linked). */
+  guint64 active_periods;
+  guint64 active_periods_empty;
+  /** Frames inferred in periods that ended with no object detected. */
+  guint64 frames_infer_empty;
+  /* Current period of activity. */
+  gboolean active;
+  guint64 active_since_ms;
+  guint64 period_infer;
+  gboolean period_objects;
 } GstNvDsEviSourceStats;
 
 struct _GstNvDsEviGate
@@ -112,6 +123,7 @@ struct _GstNvDsEviGate
   gboolean debug_overlay;
   gboolean exclusion_as_exit;
   gboolean source_stats;
+  gboolean activity_events;
   gchar *config_file;
   evi::StateConfig state_config;
 

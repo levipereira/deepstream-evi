@@ -338,6 +338,7 @@ forever; restrict presence with `operate-on-class-ids`.
 | `feedback-timeout-ms` | Time without inference results after which a source is inferred on every frame ¹ ² | Milliseconds | 5000 |
 | `background-tau-ms` | Time constant of the background model. A cell that stays strongly changed for 4 times this long is absorbed into it ¹ | Milliseconds | 10000 |
 | `stats-interval` | Seconds between `nvdsevi-stats` bus messages; 0 disables | Seconds | 0 |
+| `activity-events` | Post an `nvdsevi-activity` bus message when a source starts and when it stops being active (not idle) ¹ | Boolean | false |
 | `source-stats` | Post an `nvdsevi-source-stats` bus message for every source each `stats-interval` seconds and at the end of the stream | Boolean | false |
 | `stats` | Counters since start (read only) | GstStructure | |
 
@@ -369,6 +370,28 @@ by camera. All counters are since the element started:
 | `wake-events`, `wakes-motion`, `wakes-object`, `wakes-global-change`, `wakes-failsafe` | Times the source left the idle state, in total and by reason |
 | `state`, `epoch` | State on the last frame (0 warm-up, 1 active, 2 idle) and life of the source |
 | `heartbeat-ms` | Heartbeat interval in effect on the last frame |
+| `active-periods`, `active-periods-empty`, `frames-infer-empty` | Periods of activity that ended; those that ended with no object detected, and the frames inferred in them: the cost of waking up for nothing (the last two need `nvdseviungate`) |
+
+With `activity-events=1` (or the `[source-N]` key of the same name) the gate
+posts an `nvdsevi-activity` message on the frame where a source stops being
+idle and on the frame where it goes idle again, for an application to start
+and stop a recording, raise an event or send a message. It is off by default
+because an application that does not read its bus would pile the messages
+up. The gate only reports; what to do is up to the application.
+
+| Field | Meaning |
+|---|---|
+| `unique-id`, `source-id`, `pad-index` | The element and the source |
+| `active` | TRUE at the start of the activity, FALSE at its end |
+| `reason` | At the start, why: `motion`, `object`, `global-change`, `failsafe` or `warmup` (a new source) |
+| `frame-num`, `timestamp-ms`, `ntp-timestamp` | The frame |
+| `duration-ms`, `frames-inferred` | At the end: stream time the source was active and frames inferred in it |
+| `with-objects` | At the end: an object was detected in that time (needs `nvdseviungate`), to tell activity from a false wake-up |
+
+The end comes after `hold-ms` (and `object-hold-ms`), so a short pause does
+not split one activity in two. `includes/gst-nvdsevimessage.h` has
+`gst_nvdsevi_message_is_activity()` and `gst_nvdsevi_message_parse_activity()`;
+the same start and end are in `NvDsEviMeta.event` for a pad probe.
 
 At most 64 of these messages are posted per buffer; with more sources the
 rest follows on the next buffers.
@@ -441,6 +464,7 @@ enable=0
 | `enable` | `0` turns the gate off for the source: every frame is marked for inference with reason `DISABLED` and is not analysed |
 | `exclude-<label>` | Area to ignore, as a polygon `x;y;x;y;...` of three points or more. Several keys can be given. See [Excluded areas](#excluded-areas) |
 | `exclusion-as-exit` | `1`: an object entirely inside the excluded areas is treated as gone; see [Excluded areas and objects](#excluded-areas-and-objects) |
+| `activity-events` | `1`: post `nvdsevi-activity` messages for this source |
 | `threshold`, `noise-factor`, `min-cells`, `global-change-ratio`, `warmup-ms`, `hold-ms`, `object-hold-ms`, `heartbeat-ms`, `heartbeat-min-ms`, `heartbeat-max-ms`, `feedback-timeout-ms`, `background-tau-ms` | Same meaning and range as the property of the same name |
 
 An unknown group or key, a value out of range or an unreadable file stops the
@@ -608,6 +632,8 @@ if (evi && !evi->infer) {
 | `change_left/top/width/height` | Bounding box of the change, in pixels of the frame as batched by the stream muxer |
 | `frames_since_infer` | Consecutive frames of the source that did not need inference |
 | `sequence`, `epoch`, `timestamp_ms` | Per-source frame counter, life of the source in the gate, and stream time of the frame |
+| `heartbeat_ms` | Heartbeat interval in effect for the source |
+| `event` | `NVDS_EVI_EVENT_ACTIVITY_START` or `NVDS_EVI_EVENT_ACTIVITY_END` on the frame where the source stops or starts being idle; otherwise `NVDS_EVI_EVENT_NONE` |
 
 ## Trackers
 
@@ -893,6 +919,7 @@ them, and neither was measured.
 
 ```
 includes/nvds_evi_meta.h              public metadata header
+includes/gst-nvdsevimessage.h         public header of the bus messages
 src/gst-plugins/gst-nvdsevi/          plugin (libnvdsgst_evi.so)
   gstnvdsevi.cpp                      plugin registration
   gstnvdsevigate.{h,cpp}              nvdsevigate element

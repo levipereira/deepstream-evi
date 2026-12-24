@@ -30,6 +30,7 @@
 #include <gst/video/video.h>
 
 #include "gstnvdsevigate.h"
+#include "gst-nvdsevimessage.h"
 
 #include "gstnvdsmeta.h"
 #include "gst-nvevent.h"
@@ -81,7 +82,8 @@ enum
   PROP_BACKGROUND_TAU_MS,
   PROP_STATS_INTERVAL,
   PROP_STATS,
-  PROP_SOURCE_STATS
+  PROP_SOURCE_STATS,
+  PROP_ACTIVITY_EVENTS
 };
 
 #define DEFAULT_UNIQUE_ID 31
@@ -342,6 +344,12 @@ gst_nvdsevigate_class_init (GstNvDsEviGateClass * klass)
           "each stats-interval seconds: frames by decision and by reason, "
           "time in each state and wake events", FALSE, rw_playing));
 
+  g_object_class_install_property (gobject_class, PROP_ACTIVITY_EVENTS,
+      g_param_spec_boolean ("activity-events", "Activity events",
+          "Post an \"nvdsevi-activity\" element message when a source starts "
+          "and when it stops being active (not idle). Can be set per source "
+          "in the configuration file", FALSE, rw_playing));
+
   g_object_class_install_property (gobject_class, PROP_STATS,
       g_param_spec_boxed ("stats", "Statistics",
           "Counters since start: batches, frames, frames-infer, frames-skip, "
@@ -434,6 +442,7 @@ gst_nvdsevigate_init (GstNvDsEviGate * self)
   self->per_source = new std::map<guint, GstNvDsEviSourceStats> ();
   self->stats_pending = new std::vector<guint> ();
   self->source_stats = FALSE;
+  self->activity_events = FALSE;
   memset (&self->stats, 0, sizeof (self->stats));
 }
 
@@ -517,6 +526,9 @@ gst_nvdsevigate_source_stats_structure (GstNvDsEviGate * self, guint pad_index,
       "wake-events", G_TYPE_UINT64, s->wake_events,
       "state", G_TYPE_UINT, s->state,
       "heartbeat-ms", G_TYPE_UINT64, s->heartbeat_ms,
+      "active-periods", G_TYPE_UINT64, s->active_periods,
+      "active-periods-empty", G_TYPE_UINT64, s->active_periods_empty,
+      "frames-infer-empty", G_TYPE_UINT64, s->frames_infer_empty,
       "epoch", G_TYPE_UINT, s->epoch, NULL);
 
   for (guint i = 0; i < GST_NVDSEVI_NUM_REASONS; i++) {
@@ -565,6 +577,9 @@ gst_nvdsevigate_set_property (GObject * object, guint prop_id,
       break;
     case PROP_SOURCE_STATS:
       self->source_stats = g_value_get_boolean (value);
+      break;
+    case PROP_ACTIVITY_EVENTS:
+      self->activity_events = g_value_get_boolean (value);
       break;
     case PROP_DEBUG_OVERLAY:
       self->debug_overlay = g_value_get_boolean (value);
@@ -658,6 +673,9 @@ gst_nvdsevigate_get_property (GObject * object, guint prop_id,
       break;
     case PROP_SOURCE_STATS:
       g_value_set_boolean (value, self->source_stats);
+      break;
+    case PROP_ACTIVITY_EVENTS:
+      g_value_set_boolean (value, self->activity_events);
       break;
     case PROP_DEBUG_OVERLAY:
       g_value_set_boolean (value, self->debug_overlay);
@@ -1312,6 +1330,11 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
       if (it != self->sources->end ())
         it->second.report (report.epoch, report.t_ms, report.inferred,
             report.objects);
+      if (report.objects > 0) {
+        auto ps = self->per_source->find (report.source);
+        if (ps != self->per_source->end ())
+          ps->second.period_objects = TRUE;
+      }
     }
     self->stats.reports += self->reports->size ();
     self->reports->clear ();
@@ -1416,8 +1439,8 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
     guint threshold, noise_factor;
     evi::Decision d;
 
-    gst_nvdsevigate_source_config (self, frame_meta->pad_index, &cfg,
-        &threshold, &noise_factor);
+    const GstNvDsEviSourceConfig *src_cfg = gst_nvdsevigate_source_config (
+        self, frame_meta->pad_index, &cfg, &threshold, &noise_factor);
     if (index == INDEX_DISABLED) {
       d.infer = true;
       d.reason = evi::Reason::DISABLED;
@@ -1495,6 +1518,56 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
       ps.last_ms = t_ms;
       ps.state = (guint) d.state;
       ps.heartbeat_ms = index == INDEX_DISABLED ? 0 : state.heartbeat_ms (cfg);
+      meta->heartbeat_ms = (guint) ps.heartbeat_ms;
+
+      /* Activity: the source is not idle. A disabled source has none. */
+      const gboolean active = index != INDEX_DISABLED &&
+          d.state != evi::State::IDLE;
+      if (active != ps.active) {
+        const gboolean post = (src_cfg &&
+            (src_cfg->set & NVDSEVI_SET_ACTIVITY_EVENTS)) ?
+            src_cfg->activity_events : self->activity_events;
+        GstStructure *st = post ? gst_structure_new (
+            GST_NVDSEVI_MESSAGE_ACTIVITY,
+            "unique-id", G_TYPE_UINT, self->unique_id,
+            "source-id", G_TYPE_UINT, frame_meta->source_id,
+            "pad-index", G_TYPE_UINT, frame_meta->pad_index,
+            "active", G_TYPE_BOOLEAN, active,
+            "frame-num", G_TYPE_INT, frame_meta->frame_num,
+            "timestamp-ms", G_TYPE_UINT64, t_ms,
+            "ntp-timestamp", G_TYPE_UINT64, (guint64) frame_meta->ntp_timestamp,
+            NULL) : NULL;
+
+        if (active) {
+          meta->event = NVDS_EVI_EVENT_ACTIVITY_START;
+          ps.active_since_ms = t_ms;
+          ps.period_infer = 0;
+          ps.period_objects = FALSE;
+          if (st)
+            gst_structure_set (st, "reason", G_TYPE_STRING,
+                (guint) d.reason < GST_NVDSEVI_NUM_REASONS ?
+                reason_fields[(guint) d.reason] : "", NULL);
+        } else {
+          meta->event = NVDS_EVI_EVENT_ACTIVITY_END;
+          ps.active_periods++;
+          /* Without the inference results an empty period is not known. */
+          if (self->linked && !ps.period_objects) {
+            ps.active_periods_empty++;
+            ps.frames_infer_empty += ps.period_infer;
+          }
+          if (st)
+            gst_structure_set (st,
+                "duration-ms", G_TYPE_UINT64,
+                t_ms > ps.active_since_ms ? t_ms - ps.active_since_ms : 0,
+                "frames-inferred", G_TYPE_UINT64, ps.period_infer,
+                "with-objects", G_TYPE_BOOLEAN, ps.period_objects, NULL);
+        }
+        ps.active = active;
+        if (st)
+          source_msgs.push_back (st);
+      }
+      if (active && d.infer)
+        ps.period_infer++;
       ps.epoch = state.epoch ();
     }
     if (d.reason == evi::Reason::FAILSAFE) {
