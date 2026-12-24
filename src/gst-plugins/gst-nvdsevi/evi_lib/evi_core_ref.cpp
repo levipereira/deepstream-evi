@@ -146,9 +146,14 @@ private:
     uint8_t *mcur = s.mask[s.parity].data ();
     const uint8_t *mprev = s.mask[s.parity ^ 1].data ();
 
-    for (uint32_t i = 0; i < ncells; i++)
-      if (s.zone[i])
+    uint32_t luma = 0;
+    for (uint32_t i = 0; i < ncells; i++) {
+      if (s.zone[i]) {
         r.zone_cells++;
+        luma += cur[i] >> 12;
+      }
+    }
+    r.brightness = mean_brightness (luma, r.zone_cells);
 
     if (reset) {
       for (uint32_t i = 0; i < ncells; i++) {

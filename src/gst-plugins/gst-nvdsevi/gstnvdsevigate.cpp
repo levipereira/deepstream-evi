@@ -370,7 +370,8 @@ gst_nvdsevigate_class_init (GstNvDsEviGateClass * klass)
       g_param_spec_boolean ("source-stats", "Statistics per source",
           "Post an \"nvdsevi-source-stats\" element message for every source "
           "each stats-interval seconds: frames by decision and by reason, "
-          "time in each state, wake events and inference latency", FALSE,
+          "time in each state, wake events, inference latency and brightness",
+          FALSE,
           rw_playing));
 
   g_object_class_install_property (gobject_class, PROP_ACTIVITY_EVENTS,
@@ -584,6 +585,7 @@ gst_nvdsevigate_source_stats_structure (GstNvDsEviGate * self, guint pad_index,
       gst_nvdsevigate_latency_ms_avg (&s->infer_latency),
       "infer-latency-ms-max", G_TYPE_DOUBLE,
       s->infer_latency.us_max / 1000.0,
+      "brightness", G_TYPE_UINT, s->brightness,
       "epoch", G_TYPE_UINT, s->epoch, NULL);
 
   for (guint i = 0; i < GST_NVDSEVI_NUM_REASONS; i++) {
@@ -1128,6 +1130,7 @@ gst_nvdsevigate_attach_meta (GstNvDsEviGate * self, NvDsBatchMeta * batch_meta,
     meta->raw_cells = r->raw_cells;
     meta->total_cells = r->zone_cells;
     meta->global_offset = r->offset;
+    meta->brightness = r->brightness;
     meta->score = r->zone_cells ?
         (gfloat) r->changed_cells / (gfloat) r->zone_cells : 0.0f;
     if (r->changed_cells > 0 && r->x1 >= r->x0 && r->y1 >= r->y0) {
@@ -1617,6 +1620,8 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
         ps.state_ms[(guint) d.state] += t_ms - ps.last_ms;
       ps.last_ms = t_ms;
       ps.state = (guint) d.state;
+      if (r)
+        ps.brightness = r->brightness;
       ps.heartbeat_ms = index == INDEX_DISABLED ? 0 : state.heartbeat_ms (cfg);
       meta->heartbeat_ms = (guint) ps.heartbeat_ms;
 

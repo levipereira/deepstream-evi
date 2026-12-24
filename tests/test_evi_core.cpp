@@ -117,9 +117,9 @@ run_both (Core & ref, Core & gpu, std::vector<FrameInput> host_in,
   for (size_t i = 0; i < r.size (); i++) {
     if (!same (r[i], g[i])) {
       std::printf ("FAIL: frame %zu differs: ref changed=%u raw=%u off=%d "
-          "gpu changed=%u raw=%u off=%d\n", i, r[i].changed_cells,
-          r[i].raw_cells, r[i].offset, g[i].changed_cells, g[i].raw_cells,
-          g[i].offset);
+          "brightness=%u gpu changed=%u raw=%u off=%d brightness=%u\n", i,
+          r[i].changed_cells, r[i].raw_cells, r[i].offset, r[i].brightness,
+          g[i].changed_cells, g[i].raw_cells, g[i].offset, g[i].brightness);
       g_fail++;
     }
   }
@@ -212,9 +212,13 @@ test_behaviour (uint32_t row_step)
     step (slow, 2, 0, 0, 0);
   CHECK (out[0].changed_cells == 0);
 
-  /* Global brightness step is removed as an offset, not reported as change. */
+  /* Global brightness step is removed as an offset, not reported as change;
+   * the mean luma follows it. */
+  const std::vector<FrameResult> before = out;
   step (slow, 2, 12, 0, 0);
   for (uint32_t c = 0; c < 4; c++) {
+    CHECK (out[c].brightness >= before[c].brightness + 11 &&
+        out[c].brightness <= before[c].brightness + 13);
     CHECK (out[c].offset >= 11 && out[c].offset <= 13);
     CHECK (out[c].changed_cells == 0);
   }
@@ -325,6 +329,74 @@ test_behaviour (uint32_t row_step)
   CHECK (gpu->process (&bad, 1, &r));
 }
 
+/* Mean luma of the cells that are analysed. */
+static void
+test_brightness ()
+{
+  CoreConfig cfg;
+  cfg.max_sources = 2;
+  cfg.max_batch = 2;
+  std::string err;
+  auto ref = create_ref_core (cfg, err);
+  auto gpu = create_cuda_core (cfg, err);
+  if (!ref || !gpu) {
+    std::printf ("FAIL: core creation: %s\n", err.c_str ());
+    g_fail++;
+    return;
+  }
+
+  /* 650x490: the last column of cells is 10 pixels wide, the last row 10
+   * pixels high. */
+  Camera cam (650, 490, 6, 0, 21);
+  const uint32_t slow = 216;
+  uint32_t cell, gw, gh;
+  std::vector<FrameResult> o;
+  compute_grid (cfg, 650, 490, cell, gw, gh);
+  CHECK (gw == 41 && gh == 31);
+
+  /* Left 20 columns of cells at one level, the rest at another. */
+  auto show = [&] (int left, int right) {
+    for (uint32_t y = 0; y < cam.height; y++)
+      for (uint32_t x = 0; x < cam.width; x++)
+        cam.host[(size_t) y * cam.pitch + x] =
+            (uint8_t) (x < 20 * cell ? left : right);
+    cudaMemcpy (cam.dev, cam.host.data (), cam.host.size (),
+        cudaMemcpyHostToDevice);
+    run_both (*ref, *gpu, { cam.input (false, 0, slow),
+          cam.input (false, 1, slow) }, { cam.input (true, 0, slow),
+          cam.input (true, 1, slow) }, o);
+  };
+  auto zone = [&] (bool left, bool right) {
+    std::vector<uint8_t> map ((size_t) gw * gh);
+    for (uint32_t i = 0; i < gw * gh; i++)
+      map[i] = i % gw < 20 ? left : right;
+    CHECK (ref->set_zone_map (1, map.data (), gw, gh));
+    CHECK (gpu->set_zone_map (1, map.data (), gw, gh));
+  };
+
+  /* Whole frame: exact on a flat picture, on the first frame as on others. */
+  for (int level : { 77, 77, 0, 255, 16, 235 }) {
+    show (level, level);
+    CHECK (o[0].brightness == (uint32_t) level);
+    CHECK (o[1].brightness == (uint32_t) level);
+  }
+  /* 20 of 41 columns at 200, 21 at 41: (20 * 200 + 21 * 41) / 41 = 118.6. */
+  show (200, 41);
+  CHECK (o[0].brightness == 119);
+
+  /* Source 1 analyses one side only: the other does not count. */
+  zone (false, true);
+  show (200, 41);
+  CHECK (o[0].brightness == 119 && o[1].brightness == 41);
+  zone (true, false);
+  show (200, 41);
+  CHECK (o[1].brightness == 200);
+  /* Nothing is analysed. */
+  zone (false, false);
+  show (200, 41);
+  CHECK (o[1].zone_cells == 0 && o[1].brightness == 0);
+}
+
 static void
 bench (uint32_t streams, uint32_t w, uint32_t h, uint32_t row_step)
 {
@@ -383,6 +455,7 @@ main (int argc, char **argv)
 {
   test_behaviour (1);
   test_behaviour (4);
+  test_brightness ();
   std::printf ("test_evi_core: %s\n", g_fail ? "FAILED" : "PASSED");
 
   if (argc > 1 && !std::strcmp (argv[1], "--bench")) {

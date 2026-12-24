@@ -107,6 +107,8 @@ typedef struct
   /** Frames inferred in periods that ended with no object detected. */
   guint64 frames_infer_empty;
   GstNvDsEviLatency infer_latency;
+  /** Mean luma of the last frame that was analysed. */
+  guint brightness;
   /* Current period of activity. */
   gboolean active;
   guint64 active_since_ms;

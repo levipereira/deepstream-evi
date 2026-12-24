@@ -186,6 +186,9 @@ class EviMetrics:
                "gate to nvdseviungate",
                ((labels, v)
                 for labels, _f, v in per_source("infer-latency-ms-max")))
+        family("evi_brightness", "gauge",
+               "Mean luma of the analysed part of the last frame, 0 to 255",
+               ((labels, v) for labels, _f, v in per_source("brightness")))
         family("evi_heartbeat_seconds", "gauge",
                "Heartbeat interval in effect for the source",
                ((labels, v / 1000.0)

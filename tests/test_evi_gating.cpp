@@ -255,6 +255,7 @@ struct Result
   guint64 infer_empty[MAX_SOURCES] = { 0 };
   gdouble latency_avg[MAX_SOURCES] = { 0 };
   gdouble latency_max[MAX_SOURCES] = { 0 };
+  guint brightness[MAX_SOURCES] = { 0 };
   /* Over all sources, from the stats property. */
   gdouble gate_latency_avg = -1;
   gdouble gate_latency_max = -1;
@@ -331,6 +332,7 @@ run (const std::string & desc, bool has_ungate, Result * r)
           &r->latency_avg[source]);
       gst_structure_get_double (st, "infer-latency-ms-max",
           &r->latency_max[source]);
+      gst_structure_get_uint (st, "brightness", &r->brightness[source]);
     }
     gst_message_unref (msg);
   }
@@ -492,9 +494,11 @@ main (int argc, char **argv)
      * of one of them. */
     gdouble longest = 0;
     for (guint s = 0; s < 4; s++) {
-      std::printf ("  source %u: infer-latency-ms avg=%.2f max=%.2f\n", s,
-          r.latency_avg[s], r.latency_max[s]);
+      std::printf ("  source %u: infer-latency-ms avg=%.2f max=%.2f "
+          "brightness=%u\n", s, r.latency_avg[s], r.latency_max[s],
+          r.brightness[s]);
       CHECK (r.latency_avg[s] > 0 && r.latency_max[s] >= r.latency_avg[s]);
+      CHECK (r.brightness[s] > 16 && r.brightness[s] <= 255);
       longest = std::max (longest, r.latency_max[s]);
     }
     CHECK (r.gate_latency_avg > 0 && r.gate_latency_max >= longest);

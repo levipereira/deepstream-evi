@@ -145,6 +145,10 @@ typedef struct
   /** System time at which the gate decided the frame, in milliseconds; the
    * clock and the format of in_system_timestamp in nvds_latency_meta.h. */
   gdouble decide_system_time;
+  /** Mean luma of the cells enabled for analysis, 0 to 255, as encoded: with
+   * limited range video black is 16. 0 if the frame was not analysed or
+   * total_cells is 0. */
+  guint brightness;
 } NvDsEviMeta;
 
 /**

@@ -64,10 +64,12 @@ properties, configuration keys and metadata may change between minor versions.
   `stats` property. It is the time an inferred frame took from the decision of
   the gate to `nvdseviungate`. The metadata has the time of the decision,
   `decide_system_time`.
+- Mean brightness of the analysed part of each frame: `brightness` in
+  `NvDsEviMeta` and, for the last frame, in `nvdsevi-source-stats`.
 
 ### Changed
-- `NvDsEviMeta` is version 4: `heartbeat_ms` and `event` (version 3) and
-  `decide_system_time` (version 4) were added at the end. Code built against
+- `NvDsEviMeta` is version 4: `heartbeat_ms` and `event` (version 3), and
+  `decide_system_time` and `brightness` (version 4) were added at the end. Code built against
   an earlier version reads the fields it knows unchanged.
 - For a source with `exclusion-as-exit`, `nvdseviungate` marks as inferred and
   empty only the frames skipped while the source is idle, not every frame that

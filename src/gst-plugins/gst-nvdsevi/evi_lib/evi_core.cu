@@ -113,7 +113,7 @@ evi_decide_kernel (const DevFrame * frames, const uint16_t * means,
 {
   __shared__ int s_hist[kHistBins];
   __shared__ int s_offset;
-  __shared__ unsigned int s_changed, s_raw, s_zone;
+  __shared__ unsigned int s_changed, s_raw, s_zone, s_luma;
   __shared__ unsigned int s_x0, s_y0, s_x1, s_y1;
 
   const uint32_t fi = first + blockIdx.x;
@@ -137,6 +137,7 @@ evi_decide_kernel (const DevFrame * frames, const uint16_t * means,
     s_changed = 0;
     s_raw = 0;
     s_zone = 0;
+    s_luma = 0;
     s_x0 = f.gw;
     s_y0 = f.gh;
     s_x1 = 0;
@@ -144,12 +145,17 @@ evi_decide_kernel (const DevFrame * frames, const uint16_t * means,
   }
   __syncthreads ();
 
-  unsigned int zcnt = 0;
-  for (uint32_t i = tid; i < ncells; i += blockDim.x)
-    if (zone[i])
+  unsigned int zcnt = 0, luma = 0;
+  for (uint32_t i = tid; i < ncells; i += blockDim.x) {
+    if (zone[i]) {
       zcnt++;
-  if (zcnt)
+      luma += cur[i];
+    }
+  }
+  if (zcnt) {
     atomicAdd (&s_zone, zcnt);
+    atomicAdd (&s_luma, luma);
+  }
 
   if (f.flags & kFrameReset) {
     for (uint32_t i = tid; i < ncells; i += blockDim.x) {
@@ -173,6 +179,7 @@ evi_decide_kernel (const DevFrame * frames, const uint16_t * means,
       r.grid_h = f.gh;
       r.cell = f.cell;
       r.flags = kResultReset;
+      r.brightness = mean_brightness (s_luma, s_zone);
       results[fi] = r;
     }
     return;
@@ -301,6 +308,7 @@ evi_decide_kernel (const DevFrame * frames, const uint16_t * means,
     r.grid_h = f.gh;
     r.cell = f.cell;
     r.flags = 0;
+    r.brightness = mean_brightness (s_luma, s_zone);
     results[fi] = r;
   }
 }

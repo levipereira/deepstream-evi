@@ -114,7 +114,22 @@ struct FrameResult
   uint32_t grid_w, grid_h, cell;
   /** kResult* flags. */
   uint32_t flags;
+  /** Mean luma of the cells enabled by the zone map, 0 to 255, rounded; 0 if
+   * none is. Every cell counts the same, also the smaller ones at the right
+   * and bottom edges. */
+  uint32_t brightness;
 };
+
+/** FrameResult.brightness from the sum of @a cells cell means in Q4. The sum
+ * fits 32 bits up to 2^20 cells. */
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline uint32_t
+mean_brightness (uint32_t sum_q4, uint32_t cells)
+{
+  return cells ? (sum_q4 + cells * 8) / (cells * 16) : 0;
+}
 
 class Core
 {

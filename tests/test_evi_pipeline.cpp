@@ -43,6 +43,8 @@ struct Counters
   guint missing = 0;
   guint infer[2] = { 0, 0 };
   guint skip[2] = { 0, 0 };
+  guint darkest[2] = { 255, 255 };
+  guint brightest[2] = { 0, 0 };
   guint bad = 0;
 };
 
@@ -75,8 +77,10 @@ probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
         (!meta->infer && meta->reason != NVDS_EVI_REASON_NO_CHANGE) ||
         (meta->infer && meta->reason == NVDS_EVI_REASON_NO_CHANGE) ||
         (meta->reason == NVDS_EVI_REASON_MOTION && meta->change_width <= 0) ||
-        meta->decide_system_time <= 0)
+        meta->decide_system_time <= 0 || meta->brightness > 255)
       c->bad++;
+    c->darkest[s] = MIN (c->darkest[s], meta->brightness);
+    c->brightest[s] = MAX (c->brightest[s], meta->brightness);
     if (meta->infer)
       c->infer[s]++;
     else
@@ -175,6 +179,11 @@ main (int argc, char **argv)
     CHECK (c.skip[0] > NUM_FRAMES / 2 && c.infer[0] > 100);
     /* The moving source is never skipped. */
     CHECK (c.skip[1] == 0 && c.infer[1] == NUM_FRAMES);
+    /* Colour bars; a small white ball on black. */
+    std::printf ("  brightness: source 0 %u to %u, source 1 %u to %u\n",
+        c.darkest[0], c.brightest[0], c.darkest[1], c.brightest[1]);
+    CHECK (c.darkest[0] >= 80 && c.brightest[0] <= 150);
+    CHECK (c.brightest[1] < 40);
   }
 
   /* Counters per source, posted at the end of the stream. */
@@ -277,6 +286,10 @@ main (int argc, char **argv)
         gst_structure_get_uint64 (st, "active-periods-empty", &empty);
         /* Without nvdseviungate no period is known to be empty. */
         CHECK (periods == (pad_index == 0 ? 1u : 0u) && empty == 0);
+        guint brightness = 999;
+        CHECK (gst_structure_get_uint (st, "brightness", &brightness));
+        CHECK (pad_index == 0 ? brightness >= 80 && brightness <= 150 :
+            brightness < 40);
         /* Nor is any frame reported back. */
         gdouble latency_avg = 9, latency_max = 9;
         CHECK (gst_structure_get_double (st, "infer-latency-ms-avg",

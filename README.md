@@ -418,6 +418,7 @@ by camera. All counters are since the element started:
 | `heartbeat-ms` | Heartbeat interval in effect on the last frame |
 | `active-periods`, `active-periods-empty`, `frames-infer-empty` | Periods of activity that ended; those that ended with no object detected, and the frames inferred in them: the cost of waking up for nothing (the last two need `nvdseviungate`) |
 | `infer-latency-ms-avg`, `infer-latency-ms-max` | Time of an inferred frame from the decision of the gate to its arrival at `nvdseviungate`: the inference element, its queue and whatever else is between the two EVI elements. 0 while no inferred frame came back; frames of a source with `enable=0` are not measured (needs `nvdseviungate`) |
+| `brightness` | Mean luma of the last frame that was analysed, 0 to 255, over the cells outside the excluded areas. Luma is taken as encoded: with limited range video black is 16 and white 235 |
 
 The latency is measured with the system clock, as the component latency of
 DeepStream is: a clock that is set forward while a frame is in the detector
@@ -450,7 +451,8 @@ rest follows on the next buffers.
 `scripts/evi_metrics.py` turns both messages into Prometheus metrics
 (`evi_frames_total{source_id,reason}`, `evi_state_seconds_total{source_id,state}`,
 `evi_wake_events_total{source_id,reason}`,
-`evi_infer_latency_milliseconds_avg{source_id}` and others). It is a module with no
+`evi_infer_latency_milliseconds_avg{source_id}`,
+`evi_brightness{source_id}` and others). It is a module with no
 dependencies that an application imports and feeds with the bus messages; its
 docstring has the three lines needed. The metrics endpoint of DeepStream
 itself (`/api/v1/metrics` of `nvmultiurisrcbin`) has a fixed set of metrics
@@ -730,6 +732,7 @@ if (evi && !evi->infer) {
 | `heartbeat_ms` | Heartbeat interval in effect for the source |
 | `event` | `NVDS_EVI_EVENT_ACTIVITY_START` or `NVDS_EVI_EVENT_ACTIVITY_END` on the frame where the source stops or starts being idle; otherwise `NVDS_EVI_EVENT_NONE` |
 | `decide_system_time` | System time of the decision in milliseconds, in the format of the DeepStream latency metadata (`in_system_timestamp`) |
+| `brightness` | Mean luma of the cells outside the excluded areas, 0 to 255; 0 if the frame was not analysed. No decision uses it |
 
 `version` is `NVDS_EVI_META_VERSION`, 4 at present. New fields are added at
 the end, so code built against an earlier version keeps reading the fields it
