@@ -532,7 +532,9 @@ main (int argc, char **argv)
 
   /* A broken configuration file stops the pipeline with an error. */
   for (const char *cfg : { "configs/config_test_bad_key.txt",
-        "configs/config_test_bad_value.txt", "configs/does_not_exist.txt" }) {
+        "configs/config_test_bad_value.txt", "configs/does_not_exist.txt",
+        "configs/config_test_bad_key.yml", "configs/config_test_bad_value.yml",
+        "configs/config_test_malformed.yml", "configs/does_not_exist.yml" }) {
     gchar *d = g_strdup_printf ("videotestsrc num-buffers=5 ! nvvideoconvert ! "
         "video/x-raw(memory:NVMM),format=NV12 ! m.sink_0 nvstreammux name=m "
         "batch-size=1 width=320 height=240 ! nvdsevigate config-file=%s ! "
@@ -558,6 +560,207 @@ main (int argc, char **argv)
     gst_element_set_state (pipeline, GST_STATE_NULL);
     gst_object_unref (bus);
     gst_object_unref (pipeline);
+  }
+
+  /* The same configuration in YAML gives the same decisions. */
+  {
+    static const char *configs[] = { "configs/config_test_sources.txt",
+      "configs/config_test_sources.yml" };
+    struct Run
+    {
+      Counters c;
+      guint total_cells = 0;
+      guint hold = 0;
+      guint heartbeat = 1;
+    } runs[2];
+
+    for (int i = 0; i < 2; i++) {
+      gchar *d = g_strdup_printf ("nvstreammux name=m batch-size=2 width=1280 "
+          "height=720 batched-push-timeout=40000 ! nvdsevigate name=gate "
+          "hold-ms=9000 config-file=%s ! "
+          "fakesink name=batched_sink sync=0 async=0 "
+          "videotestsrc pattern=smpte100 num-buffers=600 ! "
+          "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+          "video/x-raw(memory:NVMM),format=NV12 ! m.sink_0 "
+          "videotestsrc pattern=ball num-buffers=600 ! "
+          "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+          "video/x-raw(memory:NVMM),format=NV12 ! m.sink_1 ", configs[i]);
+      GstElement *pipeline = gst_parse_launch (d, NULL);
+
+      g_free (d);
+      add_probe (pipeline, "batched_sink", &runs[i].c);
+      GstElement *sink =
+          gst_bin_get_by_name (GST_BIN (pipeline), "batched_sink");
+      GstPad *pad = gst_element_get_static_pad (sink, "sink");
+      gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER,
+          [] (GstPad *, GstPadProbeInfo * info,
+              gpointer data) -> GstPadProbeReturn {
+            NvDsBatchMeta *batch_meta = gst_buffer_get_nvds_batch_meta (
+                GST_PAD_PROBE_INFO_BUFFER (info));
+            for (NvDsMetaList * l = batch_meta ? batch_meta->frame_meta_list :
+                    NULL; l; l = l->next) {
+              NvDsFrameMeta *f = (NvDsFrameMeta *) l->data;
+              NvDsEviMeta *meta = nvds_evi_get_frame_meta (f);
+              if (meta && f->pad_index == 1)
+                *(guint *) data = meta->total_cells;
+            }
+            return GST_PAD_PROBE_OK;
+          }, &runs[i].total_cells, NULL);
+      gst_object_unref (pad);
+      gst_object_unref (sink);
+
+      gst_element_set_state (pipeline, GST_STATE_PLAYING);
+      GstBus *bus = gst_element_get_bus (pipeline);
+      GstMessage *msg = gst_bus_timed_pop_filtered (bus, 120 * GST_SECOND,
+          (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+      CHECK (msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS);
+      if (msg)
+        gst_message_unref (msg);
+
+      GstElement *gate = gst_bin_get_by_name (GST_BIN (pipeline), "gate");
+      g_object_get (gate, "hold-ms", &runs[i].hold, "heartbeat-ms",
+          &runs[i].heartbeat, NULL);
+      gst_object_unref (gate);
+      gst_element_set_state (pipeline, GST_STATE_NULL);
+      gst_object_unref (bus);
+      gst_object_unref (pipeline);
+
+      std::printf ("%s: source 0 frames=%u infer=%u skip=%u | "
+          "source 1 frames=%u infer=%u skip=%u, %u cells analysed\n",
+          configs[i], runs[i].c.frames[0], runs[i].c.infer[0],
+          runs[i].c.skip[0], runs[i].c.frames[1], runs[i].c.infer[1],
+          runs[i].c.skip[1], runs[i].total_cells);
+    }
+
+    const Run & ini = runs[0], & yaml = runs[1];
+    CHECK (yaml.hold == 500 && yaml.heartbeat == 0);
+    CHECK (yaml.c.infer[0] == NUM_FRAMES && yaml.c.skip[0] == 0);
+    CHECK (yaml.c.frames[1] == NUM_FRAMES && yaml.c.skip[1] > NUM_FRAMES / 2);
+    CHECK (yaml.c.missing == 0 && yaml.c.bad == 0);
+    /* The 96x96 corner left to analyse, in cells of 16x16. */
+    CHECK (yaml.total_cells > 0 && yaml.total_cells <= 6 * 6);
+    CHECK (yaml.total_cells == ini.total_cells);
+    for (int s = 0; s < 2; s++)
+      CHECK (yaml.c.infer[s] == ini.c.infer[s] &&
+          yaml.c.skip[s] == ini.c.skip[s]);
+  }
+
+  /* Reloading a YAML file while playing, starting from a key file. */
+  {
+    struct Reload
+    {
+      GstElement *gate;
+      guint buffers = 0;
+      guint skip[2] = { 0, 0 };
+      guint frames[2] = { 0, 0 };
+    } reload;
+    GstElement *pipeline = gst_parse_launch (
+        "nvstreammux name=m batch-size=1 width=1280 height=720 ! "
+        "nvdsevigate name=gate config-file=configs/config_test_reload_a.txt ! "
+        "fakesink name=batched_sink sync=0 async=0 "
+        "videotestsrc pattern=ball num-buffers=600 ! "
+        "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+        "video/x-raw(memory:NVMM),format=NV12 ! m.sink_0 ", NULL);
+
+    reload.gate = gst_bin_get_by_name (GST_BIN (pipeline), "gate");
+    GstPad *pad = gst_element_get_static_pad (reload.gate, "sink");
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER,
+        [] (GstPad *, GstPadProbeInfo *, gpointer data) -> GstPadProbeReturn {
+          Reload *r = (Reload *) data;
+          /* All but a corner excluded, the same file again (signal), then
+           * files that are not valid. */
+          if (r->buffers == 200)
+            g_object_set (r->gate, "config-file",
+                "configs/config_test_reload_b.yml", NULL);
+          else if (r->buffers == 300)
+            g_signal_emit_by_name (r->gate, "reload-config");
+          else if (r->buffers == 400)
+            g_object_set (r->gate, "config-file",
+                "configs/config_test_malformed.yml", NULL);
+          else if (r->buffers == 450)
+            g_object_set (r->gate, "config-file",
+                "configs/config_test_bad_key.yml", NULL);
+          r->buffers++;
+          return GST_PAD_PROBE_OK;
+        }, &reload, NULL);
+    gst_object_unref (pad);
+
+    GstElement *sink = gst_bin_get_by_name (GST_BIN (pipeline), "batched_sink");
+    pad = gst_element_get_static_pad (sink, "sink");
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER,
+        [] (GstPad *, GstPadProbeInfo * info, gpointer data) -> GstPadProbeReturn {
+          Reload *r = (Reload *) data;
+          NvDsBatchMeta *batch_meta = gst_buffer_get_nvds_batch_meta (
+              GST_PAD_PROBE_INFO_BUFFER (info));
+          for (NvDsMetaList * l = batch_meta->frame_meta_list; l; l = l->next) {
+            NvDsFrameMeta *f = (NvDsFrameMeta *) l->data;
+            NvDsEviMeta *meta = nvds_evi_get_frame_meta (f);
+            const int part = f->frame_num < 200 ? 0 : 1;
+            r->frames[part]++;
+            if (meta && !meta->infer)
+              r->skip[part]++;
+          }
+          return GST_PAD_PROBE_OK;
+        }, &reload, NULL);
+    gst_object_unref (pad);
+    gst_object_unref (sink);
+
+    gst_element_set_state (pipeline, GST_STATE_PLAYING);
+    GstBus *bus = gst_element_get_bus (pipeline);
+    guint ok_msgs = 0, failed_msgs = 0, warnings = 0;
+    bool eos = false;
+    while (!eos) {
+      GstMessage *msg = gst_bus_timed_pop_filtered (bus, 120 * GST_SECOND,
+          (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR |
+              GST_MESSAGE_WARNING | GST_MESSAGE_ELEMENT));
+      if (!msg)
+        break;
+      if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR) {
+        gst_message_unref (msg);
+        break;
+      }
+      if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS)
+        eos = true;
+      else if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_WARNING)
+        warnings++;
+      else if (gst_message_has_name (msg, "nvdsevi-config-reloaded")) {
+        gboolean success = FALSE;
+        gst_structure_get_boolean (gst_message_get_structure (msg), "success",
+            &success);
+        if (success)
+          ok_msgs++;
+        else
+          failed_msgs++;
+      }
+      gst_message_unref (msg);
+    }
+
+    guint hold = 0, cell = 0;
+    guint64 reloads = 0;
+    GstStructure *stats = NULL;
+    g_object_get (reload.gate, "hold-ms", &hold, "cell-size", &cell, "stats",
+        &stats, NULL);
+    gst_structure_get_uint64 (stats, "config-reloads", &reloads);
+    gst_structure_free (stats);
+    gst_element_set_state (pipeline, GST_STATE_NULL);
+    gst_object_unref (reload.gate);
+    gst_object_unref (bus);
+    gst_object_unref (pipeline);
+
+    std::printf ("runtime reload, YAML: whole frame %u/%u skipped | corner "
+        "only %u/%u skipped | reloads ok=%u failed=%u warnings=%u\n",
+        reload.skip[0], reload.frames[0], reload.skip[1], reload.frames[1],
+        ok_msgs, failed_msgs, warnings);
+
+    CHECK (eos);
+    CHECK (reload.frames[0] == 200 && reload.frames[1] == 400);
+    CHECK (reload.skip[0] == 0);
+    /* Corner only, kept through the two refused files. */
+    CHECK (reload.skip[1] > 200);
+    CHECK (ok_msgs == 2 && failed_msgs == 2 && warnings >= 2);
+    CHECK (reloads == 2);
+    /* 700 is in the malformed file: none of it may be applied. */
+    CHECK (hold == 400 && cell == 16);
   }
 
   std::printf ("test_evi_pipeline: %s\n", g_fail ? "FAILED" : "PASSED");
