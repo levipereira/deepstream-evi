@@ -58,6 +58,7 @@ properties, configuration keys and metadata may change between minor versions.
   read as YAML, with the groups, keys, checks and runtime reload of the key
   file; `configs/config_nvdsevi.yml` is the sample. The plugin now links
   yaml-cpp, which the DeepStream containers have.
+- `make check-config`: test of the configuration file parser, without a GPU.
 
 ### Changed
 - `NvDsEviMeta` is version 3: `heartbeat_ms` and `event` were added at the

@@ -2,6 +2,7 @@
 
 **How it was tested**
 - [ ] `make check` (detector and state machine)
+- [ ] `make check-config` (configuration file, no GPU)
 - [ ] `make check-pipeline`
 - [ ] `make check-gating`
 - DeepStream versions it was run on:

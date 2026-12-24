@@ -42,6 +42,19 @@ check: $(TESTS)
 bench: test_evi_core
 	./test_evi_core --bench
 
+# Configuration file test: needs GStreamer and yaml-cpp, but no GPU.
+CONFIG_DIR:= ../src/gst-plugins/gst-nvdsevi
+
+test_evi_config: test_evi_config.cpp $(wildcard $(CONFIG_DIR)/*parser.cpp) \
+    $(wildcard $(CONFIG_DIR)/*parser.h) $(LIB_DIR)/evi_state.h
+	$(CXX) -o $@ -std=c++17 -O2 -Wall -Werror -I$(CONFIG_DIR) -I$(LIB_DIR) \
+	  $(shell pkg-config --cflags gstreamer-1.0) test_evi_config.cpp \
+	  $(wildcard $(CONFIG_DIR)/*parser.cpp) \
+	  $(shell pkg-config --libs gstreamer-1.0) -lyaml-cpp
+
+check-config: test_evi_config
+	./test_evi_config
+
 # Pipeline test: needs DeepStream and the built plugin.
 NVDS_ROOT?=/opt/nvidia/deepstream/deepstream
 ifneq ($(wildcard $(NVDS_ROOT)/includes/nvdsmeta.h),)
@@ -98,7 +111,7 @@ evi_capacity: evi_capacity.cpp ../includes/nvds_evi_meta.h
 	  -L$(NVDS_ROOT)/lib -lnvdsgst_meta -lnvds_meta -Wl,-rpath,$(NVDS_ROOT)/lib
 
 clean:
-	rm -f $(TESTS) test_evi_pipeline test_evi_gating evi_tracker_compare evi_latency \
-	  evi_capacity *.o
+	rm -f $(TESTS) test_evi_config test_evi_pipeline test_evi_gating \
+	  evi_tracker_compare evi_latency evi_capacity *.o
 
-.PHONY: all check check-pipeline check-gating bench clean
+.PHONY: all check check-config check-pipeline check-gating bench clean

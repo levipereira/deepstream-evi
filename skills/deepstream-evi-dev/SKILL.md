@@ -124,12 +124,13 @@ tested with CUDA alone.
    ```bash
    scripts/docker_run.sh make CUDA_VER=13.2
    scripts/docker_run.sh make CUDA_VER=13.2 check
+   scripts/docker_run.sh make CUDA_VER=13.2 check-config
    scripts/docker_run.sh bash -c 'GST_REGISTRY=/tmp/reg.bin make CUDA_VER=13.2 check-pipeline'
    scripts/docker_run.sh bash -c 'GST_REGISTRY=/tmp/reg.bin make CUDA_VER=13.2 check-gating'
    scripts/docker_run.sh make CUDA_VER=13.2 bench
    ```
 
-3. Repeat `make`, `check`, `check-pipeline` and
+3. Repeat `make`, `check`, `check-config`, `check-pipeline` and
    `check-gating MEDIA=media-9.0` in the 9.0 image (`DS_IMAGE=nvcr.io/nvidia/deepstream:9.0-triton-multiarch`,
    `CUDA_VER=13.1`). TensorRT engines are tied to the release, hence the
    separate media directory.

@@ -800,6 +800,7 @@ frame with a single ID. With NvSORT there was none before or after.
 
 ```bash
 make CUDA_VER=13.2 check            # detector (CUDA vs host reference) and state machine
+make CUDA_VER=13.2 check-config     # configuration file parser, key file vs YAML; no GPU
 make CUDA_VER=13.2 check-pipeline   # metadata on every frame, configuration file
 make CUDA_VER=13.2 check-gating     # real gating with the sample detector
 make CUDA_VER=13.2 bench            # detector timing
@@ -814,6 +815,10 @@ load of a number of cameras and the number of streams the pipeline sustains.
 
 `check` needs only CUDA and a GPU. The CUDA kernels use integer arithmetic
 and must match the host reference implementation bit for bit.
+
+`check-config` needs GStreamer and yaml-cpp, but no GPU: it runs the parser
+on a stand-in element and verifies that a YAML file and a key file with the
+same settings give the same configuration, or the same error.
 
 `check-gating` runs `nvdsevigate ! nvinfer ! nvdseviungate` with the
 DeepStream sample detector and verifies that every frame of every source
