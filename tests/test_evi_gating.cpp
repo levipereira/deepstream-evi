@@ -35,11 +35,14 @@
 #include <gst/gst.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <future>
 #include <map>
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "gstnvdsmeta.h"
 #include "nvbufsurface.h"
@@ -241,9 +244,49 @@ other_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
   return GST_PAD_PROBE_OK;
 }
 
+/* An application may read properties of the gate from a synchronous bus
+ * handler, which runs inside the call that posts the message. */
+struct SyncReader
+{
+  GstElement *gate = NULL;
+  std::mutex lock;
+  std::vector<std::future<void>> reads;
+  guint messages = 0;
+  /* Messages posted while the gate held its lock. */
+  guint blocked = 0;
+};
+
+static GstBusSyncReply
+sync_handler (GstBus * bus, GstMessage * msg, gpointer user_data)
+{
+  SyncReader *r = (SyncReader *) user_data;
+
+  if (GST_MESSAGE_SRC (msg) != GST_OBJECT (r->gate) ||
+      !(GST_MESSAGE_TYPE (msg) & (GST_MESSAGE_WARNING | GST_MESSAGE_ELEMENT)))
+    return GST_BUS_PASS;
+  /* Read in another thread, so that a message posted under the lock is
+   * counted instead of blocking the pipeline for good. */
+  GstElement *gate = r->gate;
+  std::future<void> read = std::async (std::launch::async, [gate] {
+    GstStructure *stats = NULL;
+    g_object_get (gate, "stats", &stats, NULL);
+    gst_structure_free (stats);
+  });
+  const bool ok = read.wait_for (std::chrono::seconds (2)) ==
+      std::future_status::ready;
+  std::lock_guard<std::mutex> guard (r->lock);
+  r->messages++;
+  if (!ok) {
+    r->blocked++;
+    r->reads.push_back (std::move (read));
+  }
+  return GST_BUS_PASS;
+}
+
 struct Result
 {
   Counters c;
+  SyncReader sync;
   Other other;
   Tracked tracked;
   guint64 gate_batches_shared = 0;
@@ -303,8 +346,10 @@ run (const std::string & desc, bool has_ungate, Result * r)
     gst_object_unref (tracked);
   }
 
-  gst_element_set_state (pipeline, GST_STATE_PLAYING);
   GstBus *bus = gst_element_get_bus (pipeline);
+  r->sync.gate = gate;
+  gst_bus_set_sync_handler (bus, sync_handler, &r->sync, NULL);
+  gst_element_set_state (pipeline, GST_STATE_PLAYING);
   /* The first run builds the TensorRT engine, which takes minutes. */
   GstMessage *msg;
   while ((msg = gst_bus_timed_pop_filtered (bus, 900 * GST_SECOND,
@@ -373,6 +418,9 @@ run (const std::string & desc, bool has_ungate, Result * r)
   }
 
   gst_element_set_state (pipeline, GST_STATE_NULL);
+  gst_bus_set_sync_handler (bus, NULL, NULL, NULL);
+  r->sync.reads.clear ();
+  CHECK (r->sync.blocked == 0);
   gst_object_unref (gate);
   gst_object_unref (sink);
   gst_object_unref (bus);
@@ -620,6 +668,8 @@ main (int argc, char **argv)
     CHECK (r.other.batches > 800 && r.other.bad_layout == 0);
     /* Buffers in use by the other branch were left alone. */
     CHECK (r.gate_batches_shared > 0);
+    /* The warning about it was posted. */
+    CHECK (r.sync.messages > 0);
   }
 
   /* 6. static-object-interval, on the motionless picture with vehicles. */

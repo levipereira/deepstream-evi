@@ -1373,6 +1373,7 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
   std::vector<GstStructure *> source_msgs;
   std::vector<guint> pad_indexes;
   gboolean core_ok = TRUE;
+  gboolean warn_shared = FALSE;
   gint64 t0, now;
   gdouble decide_ms;
   guint n = 0;
@@ -1731,11 +1732,7 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
     self->stats.batches_shared++;
     if (!self->warned_shared) {
       self->warned_shared = TRUE;
-      GST_ELEMENT_WARNING (self, STREAM, FAILED,
-          ("The buffer is shared with another branch of the pipeline; "
-              "frames are marked but not hidden from the inference element."),
-          ("Put the tee after nvdseviungate, or give each branch its own "
-              "stream muxer."));
+      warn_shared = TRUE;
     }
   } else if (self->mode == 1 && self->linked) {
     const guint hidden = gst_nvdsevi_batch_compact (surf, batch_meta,
@@ -1785,6 +1782,14 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
   nvds_set_output_system_timestamp (inbuf, GST_ELEMENT_NAME (self));
   gst_buffer_unmap (inbuf, &map);
 
+  /* Messages are posted without the lock: a synchronous bus handler of the
+   * application may read or set properties of this element. */
+  if (warn_shared)
+    GST_ELEMENT_WARNING (self, STREAM, FAILED,
+        ("The buffer is shared with another branch of the pipeline; "
+            "frames are marked but not hidden from the inference element."),
+        ("Put the tee after nvdseviungate, or give each branch its own "
+            "stream muxer."));
   if (stats_msg)
     gst_element_post_message (GST_ELEMENT (self),
         gst_message_new_element (GST_OBJECT (self), stats_msg));
