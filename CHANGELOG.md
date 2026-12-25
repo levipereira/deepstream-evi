@@ -12,6 +12,8 @@ properties, configuration keys and metadata may change between minor versions.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
 ### Added
 - `nvdsevigate` property `source-stats`: an `nvdsevi-source-stats` bus
   message per source each `stats-interval` seconds, with frames by decision
@@ -171,7 +173,8 @@ First public release. Experimental: see "Project status" in the README.
 - With `exclusion-as-exit`, `bInferDone` is set on frames that were not
   inferred; `NvDsEviMeta.infer` tells whether the detector ran.
 
-[Unreleased]: https://github.com/levipereira/deepstream-evi/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/levipereira/deepstream-evi/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/levipereira/deepstream-evi/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/levipereira/deepstream-evi/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/levipereira/deepstream-evi/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/levipereira/deepstream-evi/releases/tag/v0.3.0
