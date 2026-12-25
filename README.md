@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 # Adaptive EVI — Efficient Video Inference for DeepStream
 
 [![Status: experimental](https://img.shields.io/badge/status-experimental-orange)](#project-status)
-[![Version](https://img.shields.io/badge/version-0.3.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.2-blue)](CHANGELOG.md)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![Checks](https://github.com/levipereira/deepstream-evi/actions/workflows/checks.yml/badge.svg)](https://github.com/levipereira/deepstream-evi/actions/workflows/checks.yml)
 
