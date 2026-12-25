@@ -12,18 +12,7 @@ properties, configuration keys and metadata may change between minor versions.
 
 ## [Unreleased]
 
-## [0.3.2] - 2026-12-25
-
-### Fixed
-- Excluded areas removed from the configuration file could stay in force
-  after a reload, when the source had been reset (a camera that reconnected)
-  or removed and no frame of it had arrived since: part of the picture was
-  then not watched for changes although the file said the whole frame.
-
 ### Added
-- `tests/evi_capacity` and `scripts/measure_gpu_load.sh`: GPU load and the
-  number of streams a pipeline sustains, with and without the EVI elements.
-  The README has the first figures (highway recordings, sample detector).
 - `nvdsevigate` property `source-stats`: an `nvdsevi-source-stats` bus
   message per source each `stats-interval` seconds, with frames by decision
   and by reason, time in each state and wake events. A source that is removed
@@ -101,6 +90,19 @@ properties, configuration keys and metadata may change between minor versions.
 - The real-time runs of `tests/evi_latency` did not play the recordings at
   their own speed; the real-time frame latency published with 0.3.1 was an
   artefact of that and was removed from the README.
+
+## [0.3.2] - 2026-12-25
+
+### Fixed
+- Excluded areas removed from the configuration file could stay in force
+  after a reload, when the source had been reset (a camera that reconnected)
+  or removed and no frame of it had arrived since: part of the picture was
+  then not watched for changes although the file said the whole frame.
+
+### Added
+- `tests/evi_capacity` and `scripts/measure_gpu_load.sh`: GPU load and the
+  number of streams a pipeline sustains, with and without the EVI elements.
+  The README has the first figures (highway recordings, sample detector).
 
 ## [0.3.1] - 2026-12-23
 
