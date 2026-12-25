@@ -1669,7 +1669,9 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
           meta->event = NVDS_EVI_EVENT_ACTIVITY_START;
           ps.active_since_ms = t_ms;
           ps.period_infer = 0;
-          ps.period_objects = FALSE;
+          /* The object a heartbeat found was reported just before the period
+           * it starts, and may be the only one of the period. */
+          ps.period_objects = state.object_held (cfg);
           if (st)
             gst_structure_set (st, "reason", G_TYPE_STRING,
                 (guint) d.reason < GST_NVDSEVI_NUM_REASONS ?

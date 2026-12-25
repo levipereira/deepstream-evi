@@ -158,6 +158,9 @@ public:
   uint64_t now () const { return m_now; }
 
   State state () const { return m_state; }
+  /** An object was reported within object_hold_ms of the frame being decided:
+   * what keeps, or makes, the source active with reason OBJECT. */
+  bool object_held (const StateConfig & cfg) const;
   /** Heartbeat interval in effect for the source, in milliseconds. */
   uint64_t heartbeat_ms (const StateConfig & cfg) const;
   uint64_t frames_since_infer () const { return m_frames_since_infer; }

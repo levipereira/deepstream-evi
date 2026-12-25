@@ -163,6 +163,13 @@ SourceState::heartbeat_ms (const StateConfig & cfg) const
 }
 
 bool
+SourceState::object_held (const StateConfig & cfg) const
+{
+  return cfg.feedback && m_object_seen &&
+      m_now - m_last_object < cfg.object_hold_ms;
+}
+
+bool
 SourceState::sleep_allowed (const StateConfig & cfg) const
 {
   uint64_t required = m_last_change + cfg.hold_ms;
@@ -246,8 +253,7 @@ SourceState::update (const StateConfig & cfg, const FrameResult * r)
     d.reason = Reason::FAILSAFE;
     d.wake = m_state == State::IDLE;
     m_state = State::ACTIVE;
-  } else if (cfg.feedback && m_object_seen &&
-      m_now - m_last_object < cfg.object_hold_ms) {
+  } else if (object_held (cfg)) {
     const bool skip = skip_static (cfg, *r);
     d.infer = !skip;
     d.reason = skip ? Reason::STATIC_OBJECT : Reason::OBJECT;

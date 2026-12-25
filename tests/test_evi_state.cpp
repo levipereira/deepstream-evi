@@ -364,10 +364,17 @@ main ()
         pending.push_back (tt);
     }
     CHECK (hb != 0);
+    CHECK (!f.object_held (fb));
     f.report (f.epoch (), hb, true, 2, 0);
     f.prepare (fb, tt);
+    SourceState moved = f;
     dd = f.update (fb, &still);
     CHECK (dd.infer && dd.reason == Reason::OBJECT && dd.wake);
+    /* The period of activity starts with that object, also when the frame
+     * has a change of its own. */
+    CHECK (f.object_held (fb));
+    dd = moved.update (fb, &moving);
+    CHECK (dd.reason == Reason::MOTION && dd.wake && moved.object_held (fb));
 
     /* A report from a previous life of the source is ignored. */
     SourceState g;
