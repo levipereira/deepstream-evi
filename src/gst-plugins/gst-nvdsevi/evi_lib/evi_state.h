@@ -175,6 +175,11 @@ private:
   uint64_t m_last_t = 0;
   /* Time between the last two frames. */
   uint64_t m_dt = 0;
+  /* Longest interval of the current block of frames and of the one before,
+   * and the frames in the current block. */
+  uint64_t m_dt_max = 0;
+  uint64_t m_dt_max_prev = 0;
+  uint32_t m_dt_frames = 0;
   uint64_t m_warm_start = 0;
   uint64_t m_last_change = 0;
   uint64_t m_last_infer = 0;

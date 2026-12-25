@@ -240,8 +240,12 @@ only while all of this holds:
   number of them. One empty result, or a different number, and every frame is
   inferred until 8 agree again;
 - not one cell of the frame is over threshold, not even unconfirmed;
-- no more than N frames, and less than a third of `object-hold-ms` and less
-  than one second, passed since the last inferred frame;
+- no more than N frames in a row are skipped, and the next frame is still
+  within one second, and within a third of `object-hold-ms`, of the last
+  inferred one. The time of the next frame is estimated with the longest
+  frame interval of the last 32 frames or more, so nothing is skipped at one
+  frame per second, and a camera at 2 has every other frame inferred at
+  least. A frame that arrives later than that is inferred when it comes;
 - the last inferred frames came back within two intervals. A pipeline whose
   results take longer than about one interval saves less;
 - every object counted has at least half of its box outside the

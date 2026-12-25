@@ -40,6 +40,9 @@ static const uint32_t kStaticMinAcks = 8;
 /* Longest time without inference while objects are present. */
 static const uint64_t kStaticMaxGapMs = 1000;
 
+/* The longest frame interval is taken over this many frames, up to twice. */
+static const uint32_t kIntervalFrames = 32;
+
 void
 SourceState::reset ()
 {
@@ -100,6 +103,12 @@ SourceState::prepare (const StateConfig & cfg, uint64_t t_ms)
   m_now = t_ms;
   m_last_t = t_ms;
   m_dt = dt;
+  if (++m_dt_frames > kIntervalFrames) {
+    m_dt_max_prev = m_dt_max;
+    m_dt_max = 0;
+    m_dt_frames = 1;
+  }
+  m_dt_max = std::max (m_dt_max, dt);
 
   Prepare p;
   p.reset = m_pending_reset;
@@ -182,13 +191,15 @@ SourceState::skip_static (const StateConfig & cfg, const FrameResult & r) const
     return false;
 
   /* Frames are inferred often enough for the detections of a still object
-   * never to run out of object_hold_ms. */
+   * never to run out of object_hold_ms. If this frame is skipped the next
+   * chance is the next frame: it must not come later than max_gap, going by
+   * the longest of the recent frame intervals. */
   const uint64_t max_gap = std::min (cfg.object_hold_ms / 3, kStaticMaxGapMs);
   const uint64_t gap = std::min ((cfg.static_interval + 1) * m_dt, max_gap);
   if (m_unacked && m_now - m_unacked_since > 2 * gap)
     return false;
   return m_frames_since_infer < cfg.static_interval &&
-      m_now - m_last_infer < max_gap;
+      m_now - m_last_infer + std::max (m_dt_max, m_dt_max_prev) <= max_gap;
 }
 
 Decision

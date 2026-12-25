@@ -736,12 +736,61 @@ main ()
             continue;
           }
           longest = std::max (longest, ++run);
-          CHECK (a.t () - a.last_infer < max_gap);
+          CHECK (a.t () + Scene::dt - a.last_infer <= max_gap);
         }
         CHECK (longest == std::min<uint64_t> (interval,
-                (max_gap - 1) / Scene::dt));
+                max_gap / Scene::dt - 1));
         CHECK (a.s.state () == State::ACTIVE);
       }
+  }
+  {
+    /* The same limit holds between inferred frames, whatever the frame rate
+     * and with uneven intervals: a frame is not skipped when the next one
+     * would come too late. Only a frame interval longer than the limit is
+     * longer than it. */
+    const std::vector<std::vector<uint64_t>> rhythms = {
+      { 1000 }, { 700 }, { 500 }, { 400 }, { 333, 333, 334 }, { 33, 33, 34 },
+      { 300, 300, 900 }, { 40, 40, 40, 40, 900 }, { 150, 700, 250 },
+      { 100, 100, 100, 100, 100, 100, 600 }, { 1500, 40, 40, 40 }
+    };
+    for (uint64_t hold : { 1200u, 3000u, 60000u })
+      for (uint32_t interval : { 1u, 4u, 60u })
+        for (const auto & rhythm : rhythms) {
+          StateConfig c;
+          c.feedback = true;
+          c.static_interval = interval;
+          c.object_hold_ms = hold;
+          const uint64_t max_gap = std::min<uint64_t> (hold / 3, 1000);
+          const uint64_t longest =
+              *std::max_element (rhythm.begin (), rhythm.end ());
+          SourceState a;
+          uint64_t tt = 5000, last = 5000, gap = 0;
+          uint32_t skipped = 0;
+          bool pending = false;
+
+          for (size_t i = 0; i < 2000; i++) {
+            /* Every result is back before the next frame. */
+            if (pending)
+              a.report (a.epoch (), last, true, 1, 0);
+            a.prepare (c, tt);
+            const Decision dd = a.update (c, &still);
+            pending = dd.infer;
+            if (dd.infer) {
+              gap = std::max (gap, tt - last);
+              last = tt;
+            } else {
+              CHECK (dd.reason == Reason::STATIC_OBJECT);
+              skipped++;
+            }
+            tt += rhythm[i % rhythm.size ()];
+          }
+          CHECK (gap <= std::max (max_gap, longest));
+          /* It still saves where two frames fit in the limit. */
+          if (rhythm.size () == 1 && longest * 2 <= max_gap)
+            CHECK (skipped > 500);
+          if (longest * 2 > max_gap && rhythm.size () == 1)
+            CHECK (skipped == 0);
+        }
   }
   {
     /* An inferred frame that does not come back within two intervals ends
