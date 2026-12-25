@@ -114,6 +114,8 @@ typedef struct
   guint64 active_since_ms;
   guint64 period_infer;
   gboolean period_objects;
+  /* Epoch the period started in. Reports of an earlier one do not count. */
+  guint period_epoch;
 } GstNvDsEviSourceStats;
 
 struct _GstNvDsEviGate
@@ -145,6 +147,9 @@ struct _GstNvDsEviGate
   GMutex lock;
 
   std::unique_ptr<evi::Core> *core;
+  /* By pad index. An entry is never erased while the element runs: a source
+   * that ends is reset, which gives the next one on the pad a new epoch, so
+   * that reports still on their way are not taken for its own. */
   std::unordered_map<guint, evi::SourceState> *sources;
   std::vector<evi::FrameInput> *inputs;
   std::vector<evi::FrameResult> *results;

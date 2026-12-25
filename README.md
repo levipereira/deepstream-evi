@@ -750,7 +750,7 @@ if (evi && !evi->infer) {
 | `global_offset` | Brightness shift removed, in grey levels |
 | `change_left/top/width/height` | Bounding box of the change, in pixels of the frame as batched by the stream muxer |
 | `frames_since_infer` | Consecutive frames of the source that did not need inference |
-| `sequence`, `epoch`, `timestamp_ms` | Per-source frame counter, life of the source in the gate, and stream time of the frame |
+| `sequence`, `epoch`, `timestamp_ms` | Per-source frame counter, life of the source in the gate (increases each time the source starts over), and stream time of the frame |
 | `heartbeat_ms` | Heartbeat interval in effect for the source |
 | `event` | `NVDS_EVI_EVENT_ACTIVITY_START` or `NVDS_EVI_EVENT_ACTIVITY_END` on the frame where the source stops or starts being idle; otherwise `NVDS_EVI_EVENT_NONE` |
 | `decide_system_time` | System time of the decision in milliseconds, in the format of the DeepStream latency metadata (`in_system_timestamp`) |

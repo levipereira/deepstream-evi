@@ -376,6 +376,19 @@ main ()
     dd = moved.update (fb, &moving);
     CHECK (dd.reason == Reason::MOTION && dd.wake && moved.object_held (fb));
 
+    /* Every life of a source has a higher epoch than those before, also
+     * when a jump of the timestamps starts it. */
+    SourceState lives;
+    uint32_t previous = lives.epoch ();
+    for (int i = 0; i < 6; i++) {
+      if (i % 2)
+        lives.reset ();
+      lives.prepare (fb, i * 20000);
+      lives.update (fb, &still);
+      CHECK (i == 0 || lives.epoch () > previous);
+      previous = lives.epoch ();
+    }
+
     /* A report from a previous life of the source is ignored. */
     SourceState g;
     g.prepare (fb, 0);

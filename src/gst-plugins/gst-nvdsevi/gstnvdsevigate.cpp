@@ -957,7 +957,10 @@ gst_nvdsevigate_sink_event (GstBaseTransform * btrans, GstEvent * event)
   if (source_id != G_MAXUINT) {
     GST_DEBUG_OBJECT (self, "resetting source %u", source_id);
     g_mutex_lock (&self->lock);
-    self->sources->erase (source_id);
+    /* Not erased: the epoch must keep increasing. */
+    auto state = self->sources->find (source_id);
+    if (state != self->sources->end ())
+      state->second.reset ();
     self->zone_grid->erase (source_id);
     self->zone_maps->erase (source_id);
     self->presence_published->erase (source_id);
@@ -1431,6 +1434,10 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
       auto it = self->sources->find (report.source);
       auto ps = self->per_source->find (report.source);
 
+      /* Not for this source, but for an earlier one on the same pad. */
+      if (ps != self->per_source->end () &&
+          report.epoch < ps->second.period_epoch)
+        ps = self->per_source->end ();
       if (it != self->sources->end ())
         it->second.report (report.epoch, report.t_ms, report.inferred,
             report.objects, report.blind_objects);
@@ -1670,6 +1677,7 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
           meta->event = NVDS_EVI_EVENT_ACTIVITY_START;
           ps.active_since_ms = t_ms;
           ps.period_infer = 0;
+          ps.period_epoch = state.epoch ();
           /* The object a heartbeat found was reported just before the period
            * it starts, and may be the only one of the period. */
           ps.period_objects = state.object_held (cfg);

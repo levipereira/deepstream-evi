@@ -30,6 +30,7 @@
 #include <string>
 #include <initializer_list>
 
+#include "gst-nvevent.h"
 #include "gstnvdsmeta.h"
 #include "gst-nvevent.h"
 #include "nvds_evi_meta.h"
@@ -310,6 +311,92 @@ main (int argc, char **argv)
     gst_element_set_state (pipeline, GST_STATE_NULL);
     gst_object_unref (bus);
     gst_object_unref (pipeline);
+  }
+
+  /* A source that is reset (a reconnection), removed or ended while the
+   * pipeline runs: the same pad starts a new life each time. The events are
+   * those of the stream muxer, sent here at fixed frames. */
+  {
+    struct Lives
+    {
+      GstPad *sinkpad;
+      guint buffers = 0;
+      guint frames = 0;
+      guint wrong_epoch = 0;
+      guint warmup[4] = { 0, 0, 0, 0 };
+      guint epoch[4] = { 0, 0, 0, 0 };
+    } lives;
+    GstElement *pipeline = gst_parse_launch (
+        "nvstreammux name=m batch-size=1 width=1280 height=720 ! "
+        "nvdsevigate name=gate ! "
+        "fakesink name=batched_sink sync=0 async=0 "
+        "videotestsrc pattern=smpte100 num-buffers=600 ! "
+        "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
+        "video/x-raw(memory:NVMM),format=NV12 ! m.sink_0 ", NULL);
+    GstElement *gate = gst_bin_get_by_name (GST_BIN (pipeline), "gate");
+
+    lives.sinkpad = gst_element_get_static_pad (gate, "sink");
+    gst_pad_add_probe (lives.sinkpad, GST_PAD_PROBE_TYPE_BUFFER,
+        [] (GstPad *, GstPadProbeInfo *, gpointer data) -> GstPadProbeReturn {
+          Lives *l = (Lives *) data;
+          GstEvent *event = l->buffers == 100 ? gst_nvevent_new_stream_reset (0)
+              : l->buffers == 200 ? gst_nvevent_new_pad_deleted (0)
+              : l->buffers == 300 ? gst_nvevent_new_stream_eos (0) : NULL;
+
+          if (event)
+            gst_pad_send_event (l->sinkpad, event);
+          l->buffers++;
+          return GST_PAD_PROBE_OK;
+        }, &lives, NULL);
+    GstElement *sink = gst_bin_get_by_name (GST_BIN (pipeline), "batched_sink");
+    GstPad *pad = gst_element_get_static_pad (sink, "sink");
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER,
+        [] (GstPad *, GstPadProbeInfo * info, gpointer data) -> GstPadProbeReturn {
+          Lives *l = (Lives *) data;
+          NvDsBatchMeta *batch_meta = gst_buffer_get_nvds_batch_meta (
+              GST_PAD_PROBE_INFO_BUFFER (info));
+          for (NvDsMetaList * m = batch_meta->frame_meta_list; m; m = m->next) {
+            NvDsEviMeta *meta =
+                nvds_evi_get_frame_meta ((NvDsFrameMeta *) m->data);
+            const guint life = MIN (l->frames / 100, 3u);
+
+            if (!meta)
+              continue;
+            if (l->frames == life * 100)
+              l->epoch[life] = meta->epoch;
+            else if (l->epoch[life] != meta->epoch)
+              l->wrong_epoch++;
+            if (meta->reason == NVDS_EVI_REASON_WARMUP)
+              l->warmup[life]++;
+            l->frames++;
+          }
+          return GST_PAD_PROBE_OK;
+        }, &lives, NULL);
+    gst_object_unref (pad);
+    gst_object_unref (sink);
+
+    gst_element_set_state (pipeline, GST_STATE_PLAYING);
+    GstBus *bus = gst_element_get_bus (pipeline);
+    GstMessage *msg = gst_bus_timed_pop_filtered (bus, 120 * GST_SECOND,
+        (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    CHECK (msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS);
+    if (msg)
+      gst_message_unref (msg);
+    gst_element_set_state (pipeline, GST_STATE_NULL);
+    gst_object_unref (bus);
+    gst_object_unref (lives.sinkpad);
+    gst_object_unref (gate);
+    gst_object_unref (pipeline);
+
+    std::printf ("lives of a source: %u frames, epochs %u %u %u %u, warm-up "
+        "%u %u %u %u\n", lives.frames, lives.epoch[0], lives.epoch[1],
+        lives.epoch[2], lives.epoch[3], lives.warmup[0], lives.warmup[1],
+        lives.warmup[2], lives.warmup[3]);
+    CHECK (lives.frames == 600 && lives.wrong_epoch == 0);
+    for (int i = 0; i < 4; i++) {
+      CHECK (i == 0 || lives.epoch[i] > lives.epoch[i - 1]);
+      CHECK (lives.warmup[i] >= 58 && lives.warmup[i] <= 63);
+    }
   }
 
   /* Configuration file: per-source overrides and excluded areas. */

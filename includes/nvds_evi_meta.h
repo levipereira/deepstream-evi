@@ -134,7 +134,8 @@ typedef struct
   guint64 sequence;
   /** Stream time of the frame used by the gate, in milliseconds. */
   guint64 timestamp_ms;
-  /** Life of the source in the gate; changes when the source resets. */
+  /** Life of the source in the gate; increases when the source resets, and
+   * when another one takes its pad. */
   guint epoch;
   /** TRUE if the gate hid the frame from the inference element. */
   gboolean gated;

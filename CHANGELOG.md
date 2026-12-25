@@ -88,6 +88,9 @@ properties, configuration keys and metadata may change between minor versions.
   `[property]` are decimal, as in `[source-N]`: hexadecimal is refused and
   `010` is 10, not 8.
 - `global-change-ratio=nan` was accepted in the configuration file.
+- `NvDsEviMeta.epoch` went back to 0 when a source was removed, ended or
+  reconnected. It now increases each time, and an inference result still on
+  its way from before is not taken for one of the new source.
 - With a `tee` before `nvdsevigate`, hiding frames rearranged a batch that
   another branch was also reading. The gate now leaves a buffer that is in
   use elsewhere untouched: its frames are all inferred, the new counter
