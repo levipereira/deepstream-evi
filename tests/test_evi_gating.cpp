@@ -24,8 +24,10 @@
  *      frame is inferred if and only if the gate marked it for inference.
  *   2. A motionless scene with detectable objects is never put to sleep.
  *   3. Without feedback from inference, no source is put to sleep.
- *   4. Excluded areas, exclusion-as-exit, and a tee before the gate.
- *   5. With static-object-interval, a motionless scene with detectable
+ *   4. Excluded areas and exclusion-as-exit.
+ *   5. With a tee before the gate, the other branch sees every batch whole,
+ *      whether it holds the buffer, a shallow copy or only the memory.
+ *   6. With static-object-interval, a motionless scene with detectable
  *      objects is inferred at the reduced rate, and the tracker still
  *      reports objects on every frame.
  *
@@ -37,6 +39,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <deque>
 #include <future>
 #include <map>
 #include <mutex>
@@ -244,6 +247,123 @@ other_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
   return GST_PAD_PROBE_OK;
 }
 
+/* A branch that lets go of each buffer but keeps its memory, where the surface
+ * list is: in a shallow copy, as an element that calls
+ * gst_buffer_make_writable() does, or in a new buffer of its own. The copy of
+ * a buffer from a pool still holds that buffer; the new buffer does not, and
+ * the gate is then the only one to hold the original. Each copy is looked at
+ * when the gate is done with the buffer, before the ungate element can
+ * restore it. */
+struct Copies
+{
+  /* The memory in a new buffer, instead of a shallow copy. */
+  bool only_memory = false;
+  struct Copy
+  {
+    GstBuffer *buf;
+    GstMemory *mem;
+    guint num_filled;
+    std::vector<gpointer> surfaces;
+  };
+  std::mutex lock;
+  std::deque<Copy> held;
+  guint batches = 0;
+  guint checked = 0;
+  /* Copies whose surface list was not as when they were made. */
+  guint changed = 0;
+  /* Buffers that reached the gate with the memory shared, but not the buffer:
+   * the case under test. */
+  guint memory_only = 0;
+};
+
+static bool
+read_surfaces (GstBuffer * buf, guint * num_filled,
+    std::vector<gpointer> * surfaces)
+{
+  GstMapInfo map;
+
+  if (!gst_buffer_map (buf, &map, GST_MAP_READ))
+    return false;
+  const NvBufSurface *surf = (const NvBufSurface *) map.data;
+  *num_filled = surf->numFilled;
+  surfaces->clear ();
+  for (guint i = 0; i < surf->batchSize; i++)
+    surfaces->push_back (surf->surfaceList[i].dataPtr);
+  gst_buffer_unmap (buf, &map);
+  return true;
+}
+
+static GstPadProbeReturn
+copier_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  Copies *c = (Copies *) user_data;
+  Copies::Copy copy;
+
+  if (c->only_memory) {
+    copy.buf = gst_buffer_new ();
+    gst_buffer_append_memory (copy.buf,
+        gst_buffer_get_memory (GST_PAD_PROBE_INFO_BUFFER (info), 0));
+  } else {
+    copy.buf = gst_buffer_copy (GST_PAD_PROBE_INFO_BUFFER (info));
+  }
+  copy.mem = gst_buffer_peek_memory (copy.buf, 0);
+  read_surfaces (copy.buf, &copy.num_filled, &copy.surfaces);
+  std::lock_guard<std::mutex> guard (c->lock);
+  c->held.push_back (copy);
+  c->batches++;
+  return GST_PAD_PROBE_DROP;
+}
+
+/* Before the gate: waits until the other branch has its copy, and, when that is
+ * possible, until it and the tee let go of the buffer. */
+static GstPadProbeReturn
+settle_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  Copies *c = (Copies *) user_data;
+  GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER (info);
+
+  for (int i = 0; i < 500; i++) {
+    {
+      std::lock_guard<std::mutex> guard (c->lock);
+      const GstMemory *mem = gst_buffer_peek_memory (buf, 0);
+      if (std::any_of (c->held.begin (), c->held.end (),
+              [mem] (const Copies::Copy & copy) { return copy.mem == mem; }) &&
+          (!c->only_memory || gst_buffer_is_writable (buf)))
+        break;
+    }
+    g_usleep (200);
+  }
+  if (gst_buffer_is_writable (buf) && !gst_buffer_is_all_memory_writable (buf))
+    c->memory_only++;
+  return GST_PAD_PROBE_OK;
+}
+
+/* After the gate, in its streaming thread. */
+static GstPadProbeReturn
+copies_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  Copies *c = (Copies *) user_data;
+  const GstMemory *mem =
+      gst_buffer_peek_memory (GST_PAD_PROBE_INFO_BUFFER (info), 0);
+  std::lock_guard<std::mutex> guard (c->lock);
+
+  for (auto it = c->held.begin (); it != c->held.end (); ++it) {
+    std::vector<gpointer> surfaces;
+    guint num_filled = 0;
+
+    if (it->mem != mem)
+      continue;
+    c->checked++;
+    if (!read_surfaces (it->buf, &num_filled, &surfaces) ||
+        num_filled != it->num_filled || surfaces != it->surfaces)
+      c->changed++;
+    gst_buffer_unref (it->buf);
+    c->held.erase (it);
+    break;
+  }
+  return GST_PAD_PROBE_OK;
+}
+
 /* An application may read properties of the gate from a synchronous bus
  * handler, which runs inside the call that posts the message. */
 struct SyncReader
@@ -288,6 +408,7 @@ struct Result
   Counters c;
   SyncReader sync;
   Other other;
+  Copies copies;
   Tracked tracked;
   guint64 gate_batches_shared = 0;
   /* From the nvdsevi-activity and nvdsevi-source-stats messages. */
@@ -324,6 +445,10 @@ run (const std::string & desc, bool has_ungate, Result * r)
   GstElement *gate = gst_bin_get_by_name (GST_BIN (pipeline), "gate");
   GstElement *sink = gst_bin_get_by_name (GST_BIN (pipeline), "sink");
   GstPad *pad = gst_element_get_static_pad (gate, "sink");
+  GstElement *copier = gst_bin_get_by_name (GST_BIN (pipeline), "copier");
+  if (copier)
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, settle_probe,
+        &r->copies, NULL);
   gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, entry_probe, &r->c, NULL);
   gst_object_unref (pad);
   pad = gst_element_get_static_pad (sink, "sink");
@@ -336,6 +461,17 @@ run (const std::string & desc, bool has_ungate, Result * r)
         NULL);
     gst_object_unref (pad);
     gst_object_unref (other);
+  }
+  if (copier) {
+    pad = gst_element_get_static_pad (copier, "sink");
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, copier_probe,
+        &r->copies, NULL);
+    gst_object_unref (pad);
+    gst_object_unref (copier);
+    pad = gst_element_get_static_pad (gate, "src");
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, copies_probe,
+        &r->copies, NULL);
+    gst_object_unref (pad);
   }
   GstElement *tracked = gst_bin_get_by_name (GST_BIN (pipeline), "tracked");
   if (tracked) {
@@ -417,6 +553,12 @@ run (const std::string & desc, bool has_ungate, Result * r)
     gst_object_unref (ungate);
   }
 
+  {
+    std::lock_guard<std::mutex> guard (r->copies.lock);
+    for (Copies::Copy & copy : r->copies.held)
+      gst_buffer_unref (copy.buf);
+    r->copies.held.clear ();
+  }
   gst_element_set_state (pipeline, GST_STATE_NULL);
   gst_bus_set_sync_handler (bus, NULL, NULL, NULL);
   r->sync.reads.clear ();
@@ -527,7 +669,10 @@ main (int argc, char **argv)
     CHECK (r.c.not_gated_skip == 0);
     CHECK (r.gate_frames_gated == r.c.skip[0] + r.c.skip[2] + r.c.skip[3]);
     CHECK (r.ungate_restored == r.gate_frames_gated);
-    CHECK (r.gate_batches_compacted > 600);
+    /* Without a tee no buffer is taken for a shared one. */
+    std::printf ("  batches-shared=%" G_GUINT64_FORMAT "\n",
+        r.gate_batches_shared);
+    CHECK (r.gate_batches_compacted > 600 && r.gate_batches_shared == 0);
     CHECK (r.c.marked_empty == 0);
     /* Activity: every source starts active; the idle ones stop once, with
      * no object seen, and that period counts as empty with its inferred
@@ -654,7 +799,7 @@ main (int argc, char **argv)
         "t. ! queue ! fakesink name=other sync=0 async=0 " +
         still_pattern + "m.sink_0 " + traffic + "m.sink_1 " +
         still_pattern + "m.sink_2 " + still_pattern + "m.sink_3 ", true, &r);
-    print ("5. tee before the gate", r, 4);
+    print ("5a. tee before the gate", r, 4);
     std::printf ("  other branch: batches=%u bad-layout=%u | gate: "
         "batches-shared=%" G_GUINT64_FORMAT "\n", r.other.batches,
         r.other.bad_layout, r.gate_batches_shared);
@@ -670,6 +815,41 @@ main (int argc, char **argv)
     CHECK (r.gate_batches_shared > 0);
     /* The warning about it was posted. */
     CHECK (r.sync.messages > 0);
+  }
+  /* The other branch keeps a shallow copy of each buffer, or only its memory.
+   * The gate must leave every batch alone: none is compacted, and no copy
+   * changes. */
+  for (bool only_memory : { false, true }) {
+    Result r;
+    r.copies.only_memory = only_memory;
+    run (mux + "tee name=t t. ! fakesink name=copier sync=0 async=0 "
+        "t. ! queue ! nvdsevigate name=gate mode=1 ! " + infer +
+        "! nvdseviungate name=ungate ! "
+        "fakesink name=sink sync=0 async=0 " +
+        still_pattern + "m.sink_0 " + traffic + "m.sink_1 " +
+        still_pattern + "m.sink_2 " + still_pattern + "m.sink_3 ", true, &r);
+    print (only_memory ?
+        "5c. tee before the gate, the other branch keeps only the memory" :
+        "5b. tee before the gate, the other branch keeps a shallow copy", r,
+        4);
+    std::printf ("  other branch: copies=%u checked=%u changed=%u | gate: "
+        "memory-only-shared=%u batches-shared=%" G_GUINT64_FORMAT "\n",
+        r.copies.batches, r.copies.checked, r.copies.changed,
+        r.copies.memory_only, r.gate_batches_shared);
+    CHECK (r.eos && r.gate_linked);
+    for (guint s = 0; s < 4; s++)
+      CHECK (r.c.frames[s] == 900);
+    CHECK (r.c.missing_meta == 0 && r.c.out_of_order == 0);
+    CHECK (r.c.wrong_surface == 0 && r.c.bad_layout == 0);
+    CHECK (r.ungate_violations == 0);
+    CHECK (r.copies.batches > 800 && r.copies.checked == r.copies.batches);
+    /* 5c is the case the check of the memory is for: the gate had the only
+     * reference to the buffer. In 5b the copy held the buffer as well. */
+    CHECK (r.copies.memory_only == (only_memory ? r.copies.batches : 0));
+    /* In 5c these fail if only the buffer is checked. */
+    CHECK (r.copies.changed == 0);
+    CHECK (r.gate_batches_compacted == 0 && r.gate_frames_gated == 0);
+    CHECK (r.gate_batches_shared == r.copies.batches);
   }
 
   /* 6. static-object-interval, on the motionless picture with vehicles. */

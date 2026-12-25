@@ -94,9 +94,10 @@ properties, configuration keys and metadata may change between minor versions.
   reconnected. It now increases each time, and an inference result still on
   its way from before is not taken for one of the new source.
 - With a `tee` before `nvdsevigate`, hiding frames rearranged a batch that
-  another branch was also reading. The gate now leaves a buffer that is in
-  use elsewhere untouched: its frames are all inferred, the new counter
-  `batches-shared` counts them and a warning is posted once.
+  another branch was also reading. The gate now leaves a buffer untouched
+  that is in use elsewhere, or whose memory is (in a shallow copy, for
+  example): its frames are all inferred, the new counter `batches-shared`
+  counts them and a warning is posted once.
 - The real-time runs of `tests/evi_latency` did not play the recordings at
   their own speed; the real-time frame latency published with 0.3.1 was an
   artefact of that and was removed from the README.

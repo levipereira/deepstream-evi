@@ -1035,7 +1035,8 @@ them, and neither was measured.
 - No `tee` between the stream muxer and `nvdseviungate`. Hiding frames
   rearranges the batch in the buffer itself, and another branch holding the
   same buffer would see it rearranged. With a `tee` before `nvdsevigate` the
-  element notices that the buffer is in use elsewhere, leaves it alone
+  element notices that the buffer, or only its memory (in a shallow copy, for
+  example), is in use elsewhere, leaves it alone
   (every frame is inferred, `batches-shared` counts them) and posts a warning
   once. A `tee` between `nvdsevigate` and `nvdseviungate` cannot be detected
   from the gate: put it after `nvdseviungate`, or give each branch its own

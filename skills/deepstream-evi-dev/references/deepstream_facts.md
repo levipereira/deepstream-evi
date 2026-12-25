@@ -70,6 +70,15 @@ way.
 - `nvstreamdemux` loops on `num_frames_in_batch`: a compacted batch must never
   reach it. *(read, not run)*
 
+- A shallow copy (`gst_buffer_copy`, `gst_buffer_make_writable`) shares the
+  memory, and with it the surface list. If the buffer comes from a pool, the
+  copy also holds a reference to it (a parent buffer meta), so
+  `gst_buffer_is_writable` is false for as long as the copy lives. Without a
+  pool, or for a new buffer made with the memory only, it is true:
+  `gst_buffer_is_all_memory_writable` is needed too. *(run on GStreamer
+  1.24.2 of the three images, without DeepStream elements.)* The batches of
+  the legacy mux come from a pool. *(read, not run)*
+
 ## nvtracker
 
 - Reads `bInferDone` as "detections present". Frames with `bInferDone == FALSE`

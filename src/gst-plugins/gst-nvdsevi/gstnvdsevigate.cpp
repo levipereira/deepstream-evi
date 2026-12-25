@@ -1819,10 +1819,16 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
 
   /* Hide the frames that do not need inference from the inference element.
    * Only with an nvdseviungate element downstream to bring them back. */
-  if (self->mode == 1 && self->linked && !gst_buffer_is_writable (inbuf)) {
-    /* Another branch holds the same buffer (a tee before this element):
-     * moving its frames would change the batch that branch sees. The frames
-     * are marked only, and all of them are inferred. */
+  if (self->mode == 1 && self->linked && !(gst_buffer_is_writable (inbuf) &&
+          gst_buffer_is_all_memory_writable (inbuf))) {
+    /* Another branch holds the same buffer (a tee before this element), or
+     * only its memory, which is where the surface list is. Moving its frames
+     * would change the batch that branch sees. The frames are marked only,
+     * and all of them are inferred.
+     * A shallow copy of a buffer from a pool, as those of nvstreammux, holds
+     * the buffer too; one of a buffer without a pool, or a new buffer made
+     * with the memory, does not. The buffer is checked first: a branch takes
+     * the memory before it lets go of the buffer. */
     self->stats.batches_shared++;
     if (!self->warned_shared) {
       self->warned_shared = TRUE;
