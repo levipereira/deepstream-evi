@@ -185,6 +185,8 @@ private:
   uint64_t m_hb_ms = 0;
   /* A heartbeat was sent and the interval did not grow for it yet. */
   bool m_hb_grow = false;
+  /* An object was reported since the interval was last looked at. */
+  bool m_hb_object = false;
 
   uint32_t m_epoch = 0;
   bool m_ack_seen = false;

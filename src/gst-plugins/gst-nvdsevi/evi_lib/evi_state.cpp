@@ -70,6 +70,7 @@ SourceState::report (uint32_t epoch, uint64_t t_ms, bool inferred,
     if (!m_object_seen || t_ms > m_last_object)
       m_last_object = t_ms;
     m_object_seen = true;
+    m_hb_object = true;
   }
   if (t_ms > m_last_change && t_ms > m_static_from) {
     if (objects == 0 || blind_objects > 0)
@@ -130,6 +131,14 @@ heartbeat_ceiling (const StateConfig & cfg)
 {
   return (cfg.feedback && cfg.heartbeat_max_ms > cfg.heartbeat_ms) ?
       cfg.heartbeat_max_ms : cfg.heartbeat_ms;
+}
+
+/* Heartbeat interval an idle period starts with. */
+static uint64_t
+heartbeat_floor (const StateConfig & cfg)
+{
+  return cfg.heartbeat_min_ms > 0 ?
+      std::min (cfg.heartbeat_min_ms, cfg.heartbeat_ms) : cfg.heartbeat_ms;
 }
 
 uint64_t
@@ -245,14 +254,20 @@ SourceState::update (const StateConfig & cfg, const FrameResult * r)
     if (m_state != State::IDLE) {
       /* A new idle period starts with the shortest interval. */
       m_state = State::IDLE;
-      m_hb_ms = cfg.heartbeat_min_ms > 0 ?
-          std::min (cfg.heartbeat_min_ms, cfg.heartbeat_ms) : cfg.heartbeat_ms;
+      m_hb_ms = heartbeat_floor (cfg);
       m_hb_grow = false;
+      m_hb_object = false;
     }
     /* The interval grows after a heartbeat, but with feedback only once
-     * that heartbeat came back (without objects, or the source would have
-     * woken up): an interval never grows on results not seen. */
-    if (m_hb_grow && (!cfg.feedback || !m_unacked)) {
+     * that heartbeat came back, and without objects: an interval never grows
+     * on results not seen. A heartbeat that found an object usually wakes the
+     * source; it does not when object_hold_ms is shorter than the time the
+     * result took to come back. The interval is then the shortest again. */
+    if (m_hb_object) {
+      m_hb_ms = heartbeat_floor (cfg);
+      m_hb_grow = false;
+      m_hb_object = false;
+    } else if (m_hb_grow && (!cfg.feedback || !m_unacked)) {
       m_hb_ms = std::min (heartbeat_ms (cfg) * 2, heartbeat_ceiling (cfg));
       m_hb_grow = false;
     }

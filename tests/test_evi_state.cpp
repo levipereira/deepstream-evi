@@ -538,6 +538,49 @@ main ()
       }
     }
     CHECK (n >= 10 && longest == 10000);
+
+    /* An object that is detected on every heartbeat, but whose reports are
+     * older than object_hold_ms when they arrive, does not wake the source.
+     * The interval must not grow over it. It arrives without a visible
+     * change once the source is idle, stays for an hour, and leaves. */
+    for (uint64_t hold : { 0u, 100u })
+      for (uint64_t shortest : { 0u, 2000u }) {
+        StateConfig c = longer;
+        c.object_hold_ms = hold;
+        c.heartbeat_max_ms = 600000;
+        c.heartbeat_min_ms = shortest;
+        const uint64_t from = 20000, to = from + 3600000, latency = 160;
+        const uint64_t expected = shortest ? shortest : c.heartbeat_ms;
+        SourceState o;
+        std::deque<uint64_t> sent;
+        uint64_t found = 0, heartbeats = 0, before = 0, widest = 0;
+
+        for (uint64_t tt = 0; tt < to + 3600000; tt += 40) {
+          while (!sent.empty () && sent.front () + latency <= tt) {
+            const uint64_t ft = sent.front ();
+            o.report (o.epoch (), ft, true, ft >= from && ft < to, 0);
+            sent.pop_front ();
+          }
+          o.prepare (c, tt);
+          const Decision dd = o.update (c, &still);
+          CHECK (dd.reason != Reason::FAILSAFE);
+          if (!dd.infer)
+            continue;
+          sent.push_back (tt);
+          if (found && tt < to) {
+            CHECK (tt - before <= expected);
+            heartbeats++;
+          }
+          if (tt >= to)
+            widest = std::max (widest, tt - before);
+          if (tt >= from && !found)
+            found = tt;
+          before = tt;
+        }
+        CHECK (heartbeats >= (to - from - 40000) / expected);
+        /* The scene is empty again: the interval grows to the longest. */
+        CHECK (widest == c.heartbeat_max_ms);
+      }
   }
 
   /* ---- Decisions pinned: a change of behaviour must be on purpose. ---- */

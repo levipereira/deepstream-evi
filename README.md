@@ -376,7 +376,7 @@ forever; restrict presence with `operate-on-class-ids`.
 | `global-change-ratio` | Jump in the fraction of cells over threshold treated as a scene-wide change ¹ | 0.0 to 1.0 | 0.5 |
 | `warmup-ms` | Time every frame of a new or reset source is inferred ¹ | Milliseconds | 2000 |
 | `hold-ms` | Time a source keeps being inferred after its last change ¹ | Milliseconds | 2000 |
-| `object-hold-ms` | Time a source keeps being inferred after the last frame with objects ¹ ² | Milliseconds | 3000 |
+| `object-hold-ms` | Time a source keeps being inferred after the last frame with objects. Shorter than the time a result takes to come back (inference and queues), an object found by the heartbeat does not wake the source ¹ ² | Milliseconds | 3000 |
 | `heartbeat-ms` | Interval between safety inferences while idle; 0 disables ¹ | Milliseconds | 10000 |
 | `heartbeat-min-ms` | Not 0: the first heartbeat after a source goes idle comes after this long, and the interval doubles on each heartbeat up to `heartbeat-ms`. Costs GPU, never detections ¹ | Milliseconds | 0 |
 | `heartbeat-max-ms` | Above `heartbeat-ms`: the interval of an idle source keeps doubling up to this, while each heartbeat comes back without objects. **An object that does not move is then found later**; 0 disables, maximum 600000 ¹ ² | Milliseconds | 0 |
