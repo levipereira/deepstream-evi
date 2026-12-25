@@ -121,9 +121,13 @@ What has not:
 
 - Night, infrared, rain, snow, PTZ cameras, crowded scenes.
 - Live RTSP sources, sources added and removed at run time, long runs.
-- Fleets: the largest run had four cameras in one batch.
+- Fleets: the largest run had 16 sources in one batch, the same three
+  recordings repeated.
 - A production detector, `nvinferserver`, the new stream muxer, Jetson.
-- GPU load and the number of cameras per GPU with and without gating.
+- GPU load and the number of cameras per GPU beyond single runs on one busy
+  road, with the small sample detector and one card (see
+  [Measured](#measured)). A production detector or a quiet scene gives other
+  figures.
 
 If you try it on your cameras, please open a
 [field report](https://github.com/levipereira/deepstream-evi/issues/new?template=field_report.md),
@@ -185,7 +189,7 @@ For every batched buffer `nvdsevigate`:
 |---|---|---|
 | `WARMUP` | all | `warmup-ms` elapsed |
 | `ACTIVE` | all (one in N+1 with [still objects](#objects-that-do-not-move), if enabled) | conditions below |
-| `IDLE` | one every `heartbeat-ms` | a change is confirmed, or a heartbeat frame comes back with objects |
+| `IDLE` | one every `heartbeat-ms` (see below for intervals that adapt) | a change is confirmed, or a heartbeat frame comes back with objects |
 
 A source stays `ACTIVE` while any of these holds:
 
@@ -460,8 +464,12 @@ end of a source that reconnected, was removed or ended: no frame carries it.
 Neither is posted when the application stops the pipeline without an end of
 stream.
 
-At most 64 of these messages are posted per buffer; with more sources the
-rest follows on the next buffers.
+Activity messages are posted with the buffer where the activity starts or
+ends, however many there are. The `nvdsevi-source-stats` messages of an
+interval are spread over several buffers when there are many sources: no more
+are added to a buffer once it has 64 messages of either kind, and the rest
+follows with the next buffers. The last message of a source that is removed or
+ends is not held back.
 
 `scripts/evi_metrics.py` turns both messages into Prometheus metrics
 (`evi_frames_total{source_id,reason}`, `evi_state_seconds_total{source_id,state}`,
@@ -635,14 +643,16 @@ An excluded area therefore decides what *wakes* a source, not what *keeps it
 awake*. For an object that is inside an excluded area:
 
 - Its movement does not wake the source.
-- The heartbeat still infers one frame every `heartbeat-ms`. If the detector
+- The heartbeat still infers one frame every `heartbeat-ms`, or less often,
+  down to one every `heartbeat-max-ms`, if that is set. If the detector
   finds the object on that frame, the source wakes (reason `OBJECT`) and
   every frame is inferred again.
 - The source then stays active for as long as the object is detected, and
   goes idle `object-hold-ms` after the last detection.
 
 So a detectable object in an excluded area is found within `heartbeat-ms`
-and holds inference on from then. If that is not wanted, use
+(up to `heartbeat-max-ms`, if that is set above it and the source has been
+idle for long) and holds inference on from then. If that is not wanted, use
 `exclusion-as-exit`:
 
 | An object inside an excluded area | `exclusion-as-exit=0` (default) | `exclusion-as-exit=1` |

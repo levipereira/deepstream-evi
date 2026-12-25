@@ -32,6 +32,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <vector>
 
 #include "nvdsevi_property_parser.h"
 
@@ -365,6 +366,43 @@ main (int argc, char **argv)
     CHECK (r.config.sources.at (1).set == (NVDSEVI_SET_THRESHOLD |
             NVDSEVI_SET_MIN_CELLS | NVDSEVI_SET_HEARTBEAT_MS));
     CHECK (!r.config.sources.at (2).enable);
+  }
+
+  /* The comments of the sample files list every key a [source-N] group
+   * accepts. */
+  {
+    std::vector<std::string> keys = { "enable", "exclusion-as-exit",
+      "activity-events", "global-change-ratio", "exclude-<label>" };
+    guint listed = 0;
+
+    for (const UintProperty & p : uint_properties)
+      if (parse_text (std::string ("[property]\n[source-0]\n") + p.name +
+              "=1\n", ".txt").ok)
+        keys.push_back (p.name);
+    for (const char *path : { "../configs/config_nvdsevi.txt",
+          "../configs/config_nvdsevi.yml" }) {
+      gchar *text = NULL;
+      CHECK (g_file_get_contents (path, &text, NULL, NULL));
+      const std::string whole = text ? text : "";
+      const size_t from = whole.find ("# Keys accepted in a ");
+      const size_t to = whole.find ("# A source without a group");
+      g_free (text);
+      CHECK (from != std::string::npos && to != std::string::npos);
+      const std::string list = whole.substr (from, to - from);
+      for (const std::string & key : keys) {
+        bool found = false;
+        for (size_t at = list.find (key); at != std::string::npos;
+            at = list.find (key, at + 1))
+          found |= list[at - 1] == ' ' &&
+              strchr (" ,\n", list[at + key.size ()]) != NULL;
+        if (!found)
+          std::printf ("%s does not list %s\n", path, key.c_str ());
+        CHECK (found);
+        listed += found;
+      }
+    }
+    std::printf ("sample files: %u keys listed\n", listed);
+    CHECK (keys.size () == 18);
   }
 
   /* The same settings, right or wrong, in both formats. */

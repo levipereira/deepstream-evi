@@ -27,11 +27,20 @@
 #                        vehicle parked in an excluded area stays monitored.
 #                        With 0, movement in an excluded area never wakes the
 #                        source, but the heartbeat finds a detectable object
-#                        there within heartbeat-ms and the source then stays
-#                        active for as long as it is detected.
+#                        there within heartbeat-ms (heartbeat-max-ms, when
+#                        that is longer) and the source then stays active for
+#                        as long as it is detected.
+#   activity-events      1: post an "nvdsevi-activity" bus message when the
+#                        source starts and when it stops being active
 #   threshold, noise-factor, min-cells, global-change-ratio,
 #   warmup-ms, hold-ms, object-hold-ms, heartbeat-ms, feedback-timeout-ms,
 #   background-tau-ms
+#   heartbeat-min-ms, heartbeat-max-ms
+#                        off by default. The first makes the first heartbeats
+#                        after the source goes idle come sooner; the second
+#                        lets the interval double above heartbeat-ms while no
+#                        object is found. An object that does not move is then
+#                        found that much later.
 #   static-object-interval, static-object-delay-ms
 #                        off by default. With static-object-interval=4 a source
 #                        whose objects do not move is inferred on one frame

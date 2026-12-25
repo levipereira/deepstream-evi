@@ -122,7 +122,8 @@ enum
 /* A longer time between two frames of a source is not counted as time in a
  * state. */
 #define MAX_FRAME_GAP_MS 60000
-/* "nvdsevi-source-stats" messages posted per buffer. */
+/* "nvdsevi-source-stats" messages are not added to a buffer that has this many
+ * messages. Activity messages are never held back. */
 #define MAX_SOURCE_MESSAGES 64
 
 #define INDEX_UNSUPPORTED (-1)
@@ -1866,7 +1867,8 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
         self->stats_pending->push_back (kv.first);
     }
   }
-  /* A limited number per buffer; the rest goes with the next buffers. */
+  /* A limited number per buffer; the rest goes with the next buffers. The
+   * activity messages of the buffer are already in source_msgs. */
   while (!self->stats_pending->empty () &&
       source_msgs.size () < MAX_SOURCE_MESSAGES) {
     const guint pad_index = self->stats_pending->back ();
