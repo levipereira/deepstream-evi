@@ -25,15 +25,21 @@
  *   unique-id, source-id, pad-index (uint)  the element and the source
  *   active (boolean)        TRUE at the start of the activity, FALSE at its end
  *   reason (string)         why the source is active, at the start: "motion",
- *                           "object", "global-change", "failsafe", "warmup"
- *   frame-num (int)         frame number of the source
+ *                           "object", "global-change", "failsafe", "warmup".
+ *                           Why it stopped, at the end: "idle"; "source-reset"
+ *                           (it reconnected), "source-removed" or
+ *                           "end-of-stream"; "disabled" (enable=0)
+ *   frame-num (int)         frame number of the source; its last frame when it
+ *                           was reset, removed or ended
  *   timestamp-ms (uint64)   stream time of the frame used by the gate
  *   ntp-timestamp (uint64)  NTP time of the frame, when the stream muxer has it
  *   At the end only:
  *   duration-ms (uint64)      stream time the source was active
  *   frames-inferred (uint64)  frames marked for inference in that time
  *   with-objects (boolean)    an object was detected in that time (needs
- *                             nvdseviungate; FALSE without it)
+ *                             nvdseviungate; FALSE without it). When the
+ *                             source was reset, removed or ended, the results
+ *                             of its last frames may be missing
  */
 
 #ifndef __GST_NVDSEVIMESSAGE_H__

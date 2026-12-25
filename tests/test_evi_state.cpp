@@ -364,8 +364,9 @@ main ()
         pending.push_back (tt);
     }
     CHECK (hb != 0);
-    CHECK (!f.object_held (fb));
+    CHECK (!f.object_held (fb) && f.results_pending ());
     f.report (f.epoch (), hb, true, 2, 0);
+    CHECK (!f.results_pending ());
     f.prepare (fb, tt);
     SourceState moved = f;
     dd = f.update (fb, &still);

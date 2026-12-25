@@ -25,9 +25,10 @@ properties, configuration keys and metadata may change between minor versions.
   number of streams a pipeline sustains, with and without the EVI elements.
   The README has the first figures (highway recordings, sample detector).
 - `nvdsevigate` property `source-stats`: an `nvdsevi-source-stats` bus
-  message per source each `stats-interval` seconds and at the end of the
-  stream, with frames by decision and by reason, time in each state and wake
-  events.
+  message per source each `stats-interval` seconds, with frames by decision
+  and by reason, time in each state and wake events. A source that is removed
+  or ends posts it once more; the next source on the pad starts from zero. The
+  counters go on when a source reconnects.
 - Adaptive heartbeat, off by default. `heartbeat-min-ms` looks sooner after
   a source goes idle (2 s, 4 s, 8 s... up to `heartbeat-ms`).
   `heartbeat-max-ms` looks less often at a scene that stays empty: the
@@ -36,7 +37,8 @@ properties, configuration keys and metadata may change between minor versions.
   properties and `[source-N]` keys.
 - Activity events, off by default: with `activity-events` (element property
   and `[source-N]` key) the gate posts an `nvdsevi-activity` bus message when
-  a source stops being idle and when it goes idle again, with the reason,
+  a source stops being idle and when it goes idle again (or reconnects, is
+  removed or ends while active), with the reason,
   the duration, the frames inferred and whether an object was detected.
   `includes/gst-nvdsevimessage.h` has the helpers to read it.
 - `nvdsevi-source-stats` counts the periods of activity, those that ended

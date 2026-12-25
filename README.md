@@ -391,7 +391,7 @@ forever; restrict presence with `operate-on-class-ids`.
 | `offset-exclude-masked` | **Experimental.** Brightness shift measured over the cells outside the excluded areas only, instead of over all cells; see [Excluded areas](#excluded-areas). No effect on a source without excluded areas | Boolean | false |
 | `stats-interval` | Seconds between `nvdsevi-stats` bus messages; 0 disables | Seconds | 0 |
 | `activity-events` | Post an `nvdsevi-activity` bus message when a source starts and when it stops being active (not idle) ¹ | Boolean | false |
-| `source-stats` | Post an `nvdsevi-source-stats` bus message for every source each `stats-interval` seconds and at the end of the stream | Boolean | false |
+| `source-stats` | Post an `nvdsevi-source-stats` bus message for every source each `stats-interval` seconds, and once more when it is removed or ends | Boolean | false |
 | `stats` | Counters since start (read only) | GstStructure | |
 
 ¹ Can be overridden per source in the configuration file.
@@ -412,7 +412,11 @@ while playing, and take effect on the next buffer. See
 
 With `source-stats=1` each source gets an `nvdsevi-source-stats` message of
 its own, for a dashboard or for tuning thresholds and excluded areas camera
-by camera. All counters are since the element started:
+by camera. All counters are since the source appeared. A source that is
+removed or reaches its end posts them for the last time, whatever
+`stats-interval` is, and is not posted again; another source on the same pad
+starts from zero. When a source reconnects (`GST_NVEVENT_STREAM_RESET`) its
+counters go on:
 
 | Field | Meaning |
 |---|---|
@@ -433,7 +437,8 @@ shows up in the maximum.
 
 With `activity-events=1` (or the `[source-N]` key of the same name) the gate
 posts an `nvdsevi-activity` message on the frame where a source stops being
-idle and on the frame where it goes idle again, for an application to start
+idle and on the frame where it goes idle again, or when the source
+reconnects, is removed or ends while active, for an application to start
 and stop a recording, raise an event or send a message. It is off by default
 because an application that does not read its bus would pile the messages
 up. The gate only reports; what to do is up to the application.
@@ -442,15 +447,18 @@ up. The gate only reports; what to do is up to the application.
 |---|---|
 | `unique-id`, `source-id`, `pad-index` | The element and the source |
 | `active` | TRUE at the start of the activity, FALSE at its end |
-| `reason` | At the start, why: `motion`, `object`, `global-change`, `failsafe` or `warmup` (a new source) |
-| `frame-num`, `timestamp-ms`, `ntp-timestamp` | The frame |
+| `reason` | At the start, why: `motion`, `object`, `global-change`, `failsafe` or `warmup` (a new source, or one that reconnected). At the end: `idle`, `source-reset`, `source-removed`, `end-of-stream` or `disabled` (`enable=0` set while active) |
+| `frame-num`, `timestamp-ms`, `ntp-timestamp` | The frame; the last one of the source when it reconnected, was removed or ended |
 | `duration-ms`, `frames-inferred` | At the end: stream time the source was active and frames inferred in it |
-| `with-objects` | At the end: an object was detected in that time (needs `nvdseviungate`), to tell activity from a false wake-up |
+| `with-objects` | At the end: an object was detected in that time (needs `nvdseviungate`), to tell activity from a false wake-up. When the source reconnected, was removed or ended, the results of its last frames may be missing; the period is then not counted in `active-periods-empty` |
 
 The end comes after `hold-ms` (and `object-hold-ms`), so a short pause does
 not split one activity in two. `includes/gst-nvdsevimessage.h` has
 `gst_nvdsevi_message_is_activity()` and `gst_nvdsevi_message_parse_activity()`;
-the same start and end are in `NvDsEviMeta.event` for a pad probe.
+the same start and end are in `NvDsEviMeta.event` for a pad probe, except the
+end of a source that reconnected, was removed or ended: no frame carries it.
+Neither is posted when the application stops the pipeline without an end of
+stream.
 
 At most 64 of these messages are posted per buffer; with more sources the
 rest follows on the next buffers.
@@ -752,7 +760,7 @@ if (evi && !evi->infer) {
 | `frames_since_infer` | Consecutive frames of the source that did not need inference |
 | `sequence`, `epoch`, `timestamp_ms` | Per-source frame counter, life of the source in the gate (increases each time the source starts over), and stream time of the frame |
 | `heartbeat_ms` | Heartbeat interval in effect for the source |
-| `event` | `NVDS_EVI_EVENT_ACTIVITY_START` or `NVDS_EVI_EVENT_ACTIVITY_END` on the frame where the source stops or starts being idle; otherwise `NVDS_EVI_EVENT_NONE` |
+| `event` | `NVDS_EVI_EVENT_ACTIVITY_START` or `NVDS_EVI_EVENT_ACTIVITY_END` on the frame where the source stops or starts being idle; otherwise `NVDS_EVI_EVENT_NONE`. A source that is removed, ends or reconnects while active has no frame with the end |
 | `decide_system_time` | System time of the decision in milliseconds, in the format of the DeepStream latency metadata (`in_system_timestamp`) |
 | `brightness` | Mean luma of the cells outside the excluded areas, 0 to 255; 0 if the frame was not analysed. No decision uses it |
 

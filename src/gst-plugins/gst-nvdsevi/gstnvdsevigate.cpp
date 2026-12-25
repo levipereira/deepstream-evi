@@ -909,34 +909,178 @@ gst_nvdsevigate_stop (GstBaseTransform * btrans)
   return TRUE;
 }
 
+/* Takes what the ungate element reported since the last call. Called with the
+ * element lock held. */
+static void
+gst_nvdsevigate_take_reports (GstNvDsEviGate * self)
+{
+  if (!*self->link)
+    return;
+  {
+    std::lock_guard<std::mutex> guard ((*self->link)->lock);
+    self->reports->swap ((*self->link)->reports);
+    (*self->link)->reports.clear ();
+  }
+  for (const GstNvDsEviReport & report : *self->reports) {
+    auto it = self->sources->find (report.source);
+    auto ps = self->per_source->find (report.source);
+
+    /* Not for this source, but for an earlier one on the same pad. */
+    if (ps != self->per_source->end () &&
+        report.epoch < ps->second.period_epoch)
+      ps = self->per_source->end ();
+    if (it != self->sources->end ())
+      it->second.report (report.epoch, report.t_ms, report.inferred,
+          report.objects, report.blind_objects);
+    if (report.objects > 0 && ps != self->per_source->end ())
+      ps->second.period_objects = TRUE;
+    if (report.latency_us >= 0) {
+      gst_nvdsevigate_add_latency (&self->stats.infer_latency,
+          report.latency_us);
+      if (ps != self->per_source->end ())
+        gst_nvdsevigate_add_latency (&ps->second.infer_latency,
+            report.latency_us);
+    }
+  }
+  self->stats.reports += self->reports->size ();
+  self->reports->clear ();
+}
+
+/* An "nvdsevi-activity" message about the last frame of a source, or NULL if
+ * the source does not post them. Called with the element lock held. */
+static GstStructure *
+gst_nvdsevigate_activity_structure (GstNvDsEviGate * self, guint pad_index,
+    const GstNvDsEviSourceStats * s, gboolean active, const gchar * reason)
+{
+  auto src = self->config->sources.find (pad_index);
+  const gboolean post = (src != self->config->sources.end () &&
+      (src->second.set & NVDSEVI_SET_ACTIVITY_EVENTS)) ?
+      src->second.activity_events : self->activity_events;
+
+  if (!post)
+    return NULL;
+  return gst_structure_new (GST_NVDSEVI_MESSAGE_ACTIVITY,
+      "unique-id", G_TYPE_UINT, self->unique_id,
+      "source-id", G_TYPE_UINT, s->source_id,
+      "pad-index", G_TYPE_UINT, pad_index,
+      "active", G_TYPE_BOOLEAN, active,
+      "reason", G_TYPE_STRING, reason,
+      "frame-num", G_TYPE_INT, s->last_frame_num,
+      "timestamp-ms", G_TYPE_UINT64, s->last_ms,
+      "ntp-timestamp", G_TYPE_UINT64, s->last_ntp, NULL);
+}
+
+/* Ends the period of activity of a source, if it is in one, and adds its
+ * message to @a msgs. @a complete is FALSE when inferred frames of the period
+ * may not have come back: a period without objects is then not known to be
+ * empty. Called with the element lock held. */
+static void
+gst_nvdsevigate_end_activity (GstNvDsEviGate * self, guint pad_index,
+    GstNvDsEviSourceStats * s, const gchar * reason, gboolean complete,
+    std::vector<GstStructure *> * msgs)
+{
+  GstStructure *st;
+
+  if (!s->active)
+    return;
+  s->active = FALSE;
+  s->active_periods++;
+  /* Without the inference results an empty period is not known either. */
+  if (self->linked && complete && !s->period_objects) {
+    s->active_periods_empty++;
+    s->frames_infer_empty += s->period_infer;
+  }
+  st = gst_nvdsevigate_activity_structure (self, pad_index, s, FALSE, reason);
+  if (st) {
+    gst_structure_set (st,
+        "duration-ms", G_TYPE_UINT64, s->last_ms > s->active_since_ms ?
+        s->last_ms - s->active_since_ms : (guint64) 0,
+        "frames-inferred", G_TYPE_UINT64, s->period_infer,
+        "with-objects", G_TYPE_BOOLEAN, s->period_objects, NULL);
+    msgs->push_back (st);
+  }
+}
+
+/* Starts a source over. Its period of activity ends; if the source is @a gone
+ * its counters are posted for the last time and dropped too, otherwise they
+ * go on. The messages are added to @a msgs, to be posted without the element
+ * lock, which must be held here. */
+static void
+gst_nvdsevigate_restart_source (GstNvDsEviGate * self, guint pad_index,
+    const gchar * reason, gboolean gone, std::vector<GstStructure *> * msgs)
+{
+  auto state = self->sources->find (pad_index);
+  auto found = self->per_source->find (pad_index);
+
+  if (found != self->per_source->end ()) {
+    gst_nvdsevigate_end_activity (self, pad_index, &found->second, reason,
+        state != self->sources->end () && !state->second.results_pending (),
+        msgs);
+    if (gone) {
+      if (self->source_stats)
+        msgs->push_back (gst_nvdsevigate_source_stats_structure (self,
+                pad_index, &found->second));
+      self->per_source->erase (found);
+    } else {
+      /* The time until the source is back is not time in a state. */
+      found->second.last_ms = G_MAXUINT64;
+    }
+  }
+  /* Not erased: the epoch must keep increasing. */
+  if (state != self->sources->end ())
+    state->second.reset ();
+  self->zone_grid->erase (pad_index);
+  self->zone_maps->erase (pad_index);
+  self->presence_published->erase (pad_index);
+}
+
 static gboolean
 gst_nvdsevigate_sink_event (GstBaseTransform * btrans, GstEvent * event)
 {
   GstNvDsEviGate *self = GST_NVDSEVIGATE (btrans);
   const guint type = (guint) GST_EVENT_TYPE (event);
   guint source_id = G_MAXUINT;
+  const gchar *reason = "source-removed";
+  gboolean gone = TRUE;
 
-  /* A source that appears, disappears, ends or restarts starts over. */
-  if (type == (guint) GST_NVEVENT_PAD_ADDED)
+  /* A source that appears, disappears, ends or restarts starts over. After a
+   * reset (a reconnection) it is the same camera, whose counters go on. In the
+   * other cases the source is gone; one that appears on a pad still in use
+   * replaces the one that was there. */
+  if (type == (guint) GST_NVEVENT_PAD_ADDED) {
     gst_nvevent_parse_pad_added (event, &source_id);
-  else if (type == (guint) GST_NVEVENT_PAD_DELETED)
+  } else if (type == (guint) GST_NVEVENT_PAD_DELETED) {
     gst_nvevent_parse_pad_deleted (event, &source_id);
-  else if (type == (guint) GST_NVEVENT_STREAM_EOS)
+  } else if (type == (guint) GST_NVEVENT_STREAM_EOS) {
     gst_nvevent_parse_stream_eos (event, &source_id);
-  else if (type == (guint) GST_NVEVENT_STREAM_RESET)
+    reason = "end-of-stream";
+  } else if (type == (guint) GST_NVEVENT_STREAM_RESET) {
     gst_nvevent_parse_stream_reset (event, &source_id);
+    reason = "source-reset";
+    gone = FALSE;
+  }
 
-  /* At the end of the stream the counters of every source are posted, so
-   * that runs shorter than stats-interval report too. */
-  if (GST_EVENT_TYPE (event) == GST_EVENT_EOS) {
+  if (source_id != G_MAXUINT || GST_EVENT_TYPE (event) == GST_EVENT_EOS) {
     std::vector<GstStructure *> msgs;
 
     g_mutex_lock (&self->lock);
-    if (self->source_stats)
+    gst_nvdsevigate_take_reports (self);
+    if (source_id != G_MAXUINT) {
+      GST_DEBUG_OBJECT (self, "source %u starts over: %s", source_id, reason);
+      gst_nvdsevigate_restart_source (self, source_id, reason, gone, &msgs);
+    } else {
+      /* The end of the pipeline, for the sources that did not end before. The
+       * counters are posted here too, so that runs shorter than
+       * stats-interval report. */
+      std::vector<guint> pads;
+
       for (const auto & kv : *self->per_source)
-        msgs.push_back (gst_nvdsevigate_source_stats_structure (self,
-                kv.first, &kv.second));
-    self->stats_pending->clear ();
+        pads.push_back (kv.first);
+      for (guint pad_index : pads)
+        gst_nvdsevigate_restart_source (self, pad_index, "end-of-stream", TRUE,
+            &msgs);
+      self->stats_pending->clear ();
+    }
     g_mutex_unlock (&self->lock);
     for (GstStructure * st : msgs)
       gst_element_post_message (GST_ELEMENT (self),
@@ -952,19 +1096,6 @@ gst_nvdsevigate_sink_event (GstBaseTransform * btrans, GstEvent * event)
       g_object_set (self, "config-file", path, NULL);
     else
       gst_nvdsevigate_request_reload (self);
-  }
-
-  if (source_id != G_MAXUINT) {
-    GST_DEBUG_OBJECT (self, "resetting source %u", source_id);
-    g_mutex_lock (&self->lock);
-    /* Not erased: the epoch must keep increasing. */
-    auto state = self->sources->find (source_id);
-    if (state != self->sources->end ())
-      state->second.reset ();
-    self->zone_grid->erase (source_id);
-    self->zone_maps->erase (source_id);
-    self->presence_published->erase (source_id);
-    g_mutex_unlock (&self->lock);
   }
 
   return GST_BASE_TRANSFORM_CLASS (parent_class)->sink_event (btrans, event);
@@ -1407,14 +1538,12 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
 
   /* Find the nvdseviungate element downstream, and take what it reported. */
   {
-    GstNvDsEviLink *link = self->link->get ();
     bool attached;
 
+    gst_nvdsevigate_take_reports (self);
     {
-      std::lock_guard<std::mutex> guard (link->lock);
-      attached = link->attached;
-      self->reports->swap (link->reports);
-      link->reports.clear ();
+      std::lock_guard<std::mutex> guard ((*self->link)->lock);
+      attached = (*self->link)->attached;
     }
     if (!attached && self->link_retry == 0) {
       attached = gst_nvdsevi_link_offer (GST_BASE_TRANSFORM_SRC_PAD (btrans),
@@ -1430,29 +1559,6 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
         s.second.reset ();
       self->linked = attached;
     }
-    for (const GstNvDsEviReport & report : *self->reports) {
-      auto it = self->sources->find (report.source);
-      auto ps = self->per_source->find (report.source);
-
-      /* Not for this source, but for an earlier one on the same pad. */
-      if (ps != self->per_source->end () &&
-          report.epoch < ps->second.period_epoch)
-        ps = self->per_source->end ();
-      if (it != self->sources->end ())
-        it->second.report (report.epoch, report.t_ms, report.inferred,
-            report.objects, report.blind_objects);
-      if (report.objects > 0 && ps != self->per_source->end ())
-        ps->second.period_objects = TRUE;
-      if (report.latency_us >= 0) {
-        gst_nvdsevigate_add_latency (&self->stats.infer_latency,
-            report.latency_us);
-        if (ps != self->per_source->end ())
-          gst_nvdsevigate_add_latency (&ps->second.infer_latency,
-              report.latency_us);
-      }
-    }
-    self->stats.reports += self->reports->size ();
-    self->reports->clear ();
     if (self->mode == 1 && !attached && !self->warned_no_ungate) {
       self->warned_no_ungate = TRUE;
       GST_WARNING_OBJECT (self, "mode=1 needs an nvdseviungate element after "
@@ -1571,8 +1677,8 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
     guint threshold, noise_factor;
     evi::Decision d;
 
-    const GstNvDsEviSourceConfig *src_cfg = gst_nvdsevigate_source_config (
-        self, frame_meta->pad_index, &cfg, &threshold, &noise_factor);
+    gst_nvdsevigate_source_config (self, frame_meta->pad_index, &cfg,
+        &threshold, &noise_factor);
     if (index == INDEX_DISABLED) {
       d.infer = true;
       d.reason = evi::Reason::DISABLED;
@@ -1649,6 +1755,8 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
           (guint) d.state < GST_NVDSEVI_NUM_STATES)
         ps.state_ms[(guint) d.state] += t_ms - ps.last_ms;
       ps.last_ms = t_ms;
+      ps.last_frame_num = frame_meta->frame_num;
+      ps.last_ntp = frame_meta->ntp_timestamp;
       ps.state = (guint) d.state;
       if (r)
         ps.brightness = r->brightness;
@@ -1658,51 +1766,29 @@ gst_nvdsevigate_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
       /* Activity: the source is not idle. A disabled source has none. */
       const gboolean active = index != INDEX_DISABLED &&
           d.state != evi::State::IDLE;
-      if (active != ps.active) {
-        const gboolean post = (src_cfg &&
-            (src_cfg->set & NVDSEVI_SET_ACTIVITY_EVENTS)) ?
-            src_cfg->activity_events : self->activity_events;
-        GstStructure *st = post ? gst_structure_new (
-            GST_NVDSEVI_MESSAGE_ACTIVITY,
-            "unique-id", G_TYPE_UINT, self->unique_id,
-            "source-id", G_TYPE_UINT, frame_meta->source_id,
-            "pad-index", G_TYPE_UINT, frame_meta->pad_index,
-            "active", G_TYPE_BOOLEAN, active,
-            "frame-num", G_TYPE_INT, frame_meta->frame_num,
-            "timestamp-ms", G_TYPE_UINT64, t_ms,
-            "ntp-timestamp", G_TYPE_UINT64, (guint64) frame_meta->ntp_timestamp,
-            NULL) : NULL;
+      if (active && !ps.active) {
+        GstStructure *st = gst_nvdsevigate_activity_structure (self,
+            frame_meta->pad_index, &ps, TRUE,
+            (guint) d.reason < GST_NVDSEVI_NUM_REASONS ?
+            reason_fields[(guint) d.reason] : "");
 
-        if (active) {
-          meta->event = NVDS_EVI_EVENT_ACTIVITY_START;
-          ps.active_since_ms = t_ms;
-          ps.period_infer = 0;
-          ps.period_epoch = state.epoch ();
-          /* The object a heartbeat found was reported just before the period
-           * it starts, and may be the only one of the period. */
-          ps.period_objects = state.object_held (cfg);
-          if (st)
-            gst_structure_set (st, "reason", G_TYPE_STRING,
-                (guint) d.reason < GST_NVDSEVI_NUM_REASONS ?
-                reason_fields[(guint) d.reason] : "", NULL);
-        } else {
-          meta->event = NVDS_EVI_EVENT_ACTIVITY_END;
-          ps.active_periods++;
-          /* Without the inference results an empty period is not known. */
-          if (self->linked && !ps.period_objects) {
-            ps.active_periods_empty++;
-            ps.frames_infer_empty += ps.period_infer;
-          }
-          if (st)
-            gst_structure_set (st,
-                "duration-ms", G_TYPE_UINT64,
-                t_ms > ps.active_since_ms ? t_ms - ps.active_since_ms : 0,
-                "frames-inferred", G_TYPE_UINT64, ps.period_infer,
-                "with-objects", G_TYPE_BOOLEAN, ps.period_objects, NULL);
-        }
-        ps.active = active;
+        meta->event = NVDS_EVI_EVENT_ACTIVITY_START;
+        ps.active = TRUE;
+        ps.active_since_ms = t_ms;
+        ps.period_infer = 0;
+        ps.period_epoch = state.epoch ();
+        /* The object a heartbeat found was reported just before the period
+         * it starts, and may be the only one of the period. */
+        ps.period_objects = state.object_held (cfg);
         if (st)
           source_msgs.push_back (st);
+      } else if (!active && ps.active) {
+        const gboolean disabled = index == INDEX_DISABLED;
+
+        meta->event = NVDS_EVI_EVENT_ACTIVITY_END;
+        gst_nvdsevigate_end_activity (self, frame_meta->pad_index, &ps,
+            disabled ? "disabled" : "idle",
+            !disabled || !state.results_pending (), &source_msgs);
       }
       if (active && d.infer)
         ps.period_infer++;

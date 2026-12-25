@@ -531,13 +531,13 @@ main (int argc, char **argv)
     CHECK (r.c.marked_empty == 0);
     /* Activity: every source starts active; the idle ones stop once, with
      * no object seen, and that period counts as empty with its inferred
-     * frames. The busy one never stops. */
+     * frames. The busy one, with objects, stops at the end of the stream. */
     for (guint s : { 0u, 2u, 3u }) {
       CHECK (r.activity_starts[s] == 1 && r.activity_ends[s] == 1);
       CHECK (r.periods_empty[s] == 1 && r.infer_empty[s] > 100);
     }
-    CHECK (r.activity_starts[1] == 1 && r.activity_ends[1] == 0);
-    CHECK (r.periods_empty[1] == 0 && r.ends_with_objects == 0);
+    CHECK (r.activity_starts[1] == 1 && r.activity_ends[1] == 1);
+    CHECK (r.periods_empty[1] == 0 && r.ends_with_objects == 1);
     /* Every source had inferred frames; the maximum over all sources is that
      * of one of them. */
     gdouble longest = 0;

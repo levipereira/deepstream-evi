@@ -239,10 +239,18 @@ main (int argc, char **argv)
           std::printf ("activity end: source %u after %" G_GUINT64_FORMAT
               " ms, %" G_GUINT64_FORMAT " frames inferred\n", activity_source,
               duration, inferred);
-          /* 2 s of warm-up and 2 s of hold at 30 frames per second. */
-          CHECK (activity_source == 0 && !with_objects);
-          CHECK (duration >= 3900 && duration <= 4100);
-          CHECK (inferred >= 118 && inferred <= 123);
+          CHECK (!with_objects);
+          if (activity_source == 0) {
+            /* 2 s of warm-up and 2 s of hold at 30 frames per second. */
+            CHECK (reason && !g_strcmp0 (reason, "idle"));
+            CHECK (duration >= 3900 && duration <= 4100);
+            CHECK (inferred >= 118 && inferred <= 123);
+          } else {
+            /* Still moving when the stream ends. */
+            CHECK (reason && !g_strcmp0 (reason, "end-of-stream"));
+            CHECK (duration >= 19900 && duration <= 20000);
+            CHECK (inferred == NUM_FRAMES);
+          }
         }
       }
       if (gst_structure_has_name (st, "nvdsevi-source-stats")) {
@@ -271,6 +279,8 @@ main (int argc, char **argv)
             G_GUINT64_FORMAT " active-ms=%" G_GUINT64_FORMAT " idle-ms=%"
             G_GUINT64_FORMAT " wake-events=%" G_GUINT64_FORMAT "\n",
             pad_index, frames, infer, skip, warmup, active, idle, wakes);
+        /* Once per source. */
+        CHECK (!(seen & (1u << pad_index)));
         seen |= 1u << pad_index;
         CHECK (pad_index < 2);
         CHECK (frames == NUM_FRAMES && infer + skip == frames);
@@ -286,7 +296,7 @@ main (int argc, char **argv)
         gst_structure_get_uint64 (st, "active-periods", &periods);
         gst_structure_get_uint64 (st, "active-periods-empty", &empty);
         /* Without nvdseviungate no period is known to be empty. */
-        CHECK (periods == (pad_index == 0 ? 1u : 0u) && empty == 0);
+        CHECK (periods == 1 && empty == 0);
         guint brightness = 999;
         CHECK (gst_structure_get_uint (st, "brightness", &brightness));
         CHECK (pad_index == 0 ? brightness >= 80 && brightness <= 150 :
@@ -306,16 +316,18 @@ main (int argc, char **argv)
       gst_message_unref (msg);
     }
     CHECK (seen == 3);
-    /* The static source was active once; the moving one never stopped. */
-    CHECK (starts[0] == 1 && ends[0] == 1 && starts[1] == 1 && ends[1] == 0);
+    /* The static source was active once; the moving one until the end. */
+    CHECK (starts[0] == 1 && ends[0] == 1 && starts[1] == 1 && ends[1] == 1);
     gst_element_set_state (pipeline, GST_STATE_NULL);
     gst_object_unref (bus);
     gst_object_unref (pipeline);
   }
 
   /* A source that is reset (a reconnection), removed or ended while the
-   * pipeline runs: the same pad starts a new life each time. The events are
-   * those of the stream muxer, sent here at fixed frames. */
+   * pipeline runs: the same pad starts a new life each time, and its period
+   * of activity ends with the old one. The counters go on over a reset and
+   * start again after the other two. The events are those of the stream
+   * muxer, sent here at fixed frames. */
   {
     struct Lives
     {
@@ -328,7 +340,7 @@ main (int argc, char **argv)
     } lives;
     GstElement *pipeline = gst_parse_launch (
         "nvstreammux name=m batch-size=1 width=1280 height=720 ! "
-        "nvdsevigate name=gate ! "
+        "nvdsevigate name=gate source-stats=1 activity-events=1 ! "
         "fakesink name=batched_sink sync=0 async=0 "
         "videotestsrc pattern=smpte100 num-buffers=600 ! "
         "video/x-raw,width=1280,height=720,framerate=30/1 ! nvvideoconvert ! "
@@ -375,13 +387,54 @@ main (int argc, char **argv)
     gst_object_unref (pad);
     gst_object_unref (sink);
 
+    /* Every activity and statistics message, in order. */
+    std::string log;
+    bool eos = false;
     gst_element_set_state (pipeline, GST_STATE_PLAYING);
     GstBus *bus = gst_element_get_bus (pipeline);
-    GstMessage *msg = gst_bus_timed_pop_filtered (bus, 120 * GST_SECOND,
-        (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
-    CHECK (msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS);
-    if (msg)
+    while (!eos) {
+      GstMessage *msg = gst_bus_timed_pop_filtered (bus, 120 * GST_SECOND,
+          (GstMessageType) (GST_MESSAGE_EOS | GST_MESSAGE_ERROR |
+              GST_MESSAGE_ELEMENT));
+      if (!msg || GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR) {
+        if (msg)
+          gst_message_unref (msg);
+        break;
+      }
+      eos = GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS;
+      const GstStructure *st = gst_message_get_structure (msg);
+      guint source = 99;
+      gboolean active = FALSE;
+      guint64 frames = 0, periods = 0;
+      if (gst_nvdsevi_message_parse_activity (msg, &source, &active)) {
+        gint frame_num = -1;
+        gst_structure_get_int (st, "frame-num", &frame_num);
+        gst_structure_get_uint64 (st, "frames-inferred", &frames);
+        log += std::string (active ? "start " : "end ") +
+            gst_structure_get_string (st, "reason");
+        /* When the static source goes idle is checked above. */
+        if (active || frames == 100)
+          log += " frame " + std::to_string (frame_num);
+        log += "; ";
+      } else if (st && gst_structure_has_name (st, "nvdsevi-source-stats")) {
+        gst_structure_get_uint64 (st, "frames", &frames);
+        gst_structure_get_uint64 (st, "active-periods", &periods);
+        log += "stats frames " + std::to_string (frames) + " periods " +
+            std::to_string (periods) + "; ";
+      }
       gst_message_unref (msg);
+    }
+    CHECK (eos);
+    std::printf ("messages: %s\n", log.c_str ());
+    CHECK (log ==
+        "start warmup frame 0; "
+        "end source-reset frame 99; "
+        "start warmup frame 100; "
+        "end source-removed frame 199; stats frames 200 periods 2; "
+        "start warmup frame 200; "
+        "end end-of-stream frame 299; stats frames 100 periods 1; "
+        "start warmup frame 300; "
+        "end idle; stats frames 300 periods 1; ");
     gst_element_set_state (pipeline, GST_STATE_NULL);
     gst_object_unref (bus);
     gst_object_unref (lives.sinkpad);

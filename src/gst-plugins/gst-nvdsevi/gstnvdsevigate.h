@@ -98,8 +98,11 @@ typedef struct
   guint epoch;
   /** Heartbeat interval in effect on the last frame, in milliseconds. */
   guint64 heartbeat_ms;
-  /** Timestamp of the last frame, in milliseconds; G_MAXUINT64 if none. */
+  /** Timestamp of the last frame, in milliseconds; G_MAXUINT64 if none since
+   * the source appeared or was reset. */
   guint64 last_ms;
+  gint last_frame_num;
+  guint64 last_ntp;
   /** Periods of activity that ended, and those that ended with no object
    * detected (counted only with nvdseviungate linked). */
   guint64 active_periods;
@@ -189,8 +192,9 @@ struct _GstNvDsEviGate
   gint64 last_stats_time;
   gboolean warned_unsupported;
   gboolean warned_shared;
-  /* Counters per source (pad index), and the sources whose message of the
-   * current interval is still to be posted. */
+  /* Counters per source (pad index), from its first frame until it is
+   * removed or ends, and the sources whose message of the current interval is
+   * still to be posted. */
   std::map<guint, GstNvDsEviSourceStats> *per_source;
   std::vector<guint> *stats_pending;
 };
